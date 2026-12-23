@@ -62,8 +62,25 @@ Start with the recovery and removal checks. Defer application marketplace, gener
 
 ## Devices and host ownership
 
-[Paseo](https://github.com/getpaseo/paseo/blob/main/SECURITY.md) documents a daemon serving multiple clients over direct or relayed WebSockets. [T3 remote access](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/docs/user/remote-access.md) distinguishes desktop lifetime from an independent background service. A [T3 browser regression](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/scripts/scenarios/reconnect-survives-config-stream-failing-while-interrupted.e2e.ts) injects a failing subscription during interruption. Borrow the fault scenario.
+[Paseo](https://github.com/getpaseo/paseo/blob/08c954682e78ac5fcce37b780a02a376973bc9f2/SECURITY.md) documents a daemon serving multiple clients over direct or relayed WebSockets. [T3 remote access](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/docs/user/remote-access.md) distinguishes desktop lifetime from an independent background service. A [T3 browser regression](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/scripts/scenarios/reconnect-survives-config-stream-failing-while-interrupted.e2e.ts) injects a failing subscription during interruption. Borrow the fault scenario.
 
 Keep the Mac Mini awake and run one host independent of the UI. Use direct private connectivity and owner authentication. Send commands over HTTP. Start with a single stream of change notifications per client and fetch authoritative snapshots on connection or gaps. Reconnect must restore visible state after phone sleep without replaying the original send. Buffer notifications during the snapshot and apply only newer revisions. A host outage should show disconnected status and preserve drafts. Run recovery is distinct from reconnecting the viewer.
 
 Test disconnect after submit, two simultaneous screens, host restart during generation, switching between Wi-Fi and cellular, and a stale device returning after access revocation. Verify model/account compatibility on the server again at dispatch. Keep provider credentials and full tool access off every client.
+
+### Reconnect without repeating work
+
+The fifth review identified two useful boundaries in the upstream code.
+
+- [Paseo's reducer](https://github.com/getpaseo/paseo/blob/08c954682e78ac5fcce37b780a02a376973bc9f2/packages/app/src/timeline/session-stream-reducers.ts#L355-L380) distinguishes duplicates, gaps and changed history. Its [timeline protocol](https://github.com/getpaseo/paseo/blob/08c954682e78ac5fcce37b780a02a376973bc9f2/docs/timeline-sync.md) ties the epoch to stored history and fetches missing pages.
+- [T3's connection runtime](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/docs/internals/09_connection-runtime.md) separates resubscribing from resending commands. Its [server](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/apps/server/src/ws.ts#L1645-L1826) supports snapshot recovery alongside replay.
+
+For F01 use one connection owner per client and a fresh authorized snapshot on foreground or gaps. Subscribe before reading the snapshot. If its resource changed while loading, refresh again. Treat notifications as invalidations. Add retained event replay only if measurements justify it. If caching revisions, scope them to a history ID and rotate it during restore before accepting connections. An older backup can otherwise appear stale to a newer client.
+
+A missing response leaves a command unresolved. Query its receipt by stable ID. A duplicate request with identical inputs returns the existing outcome. Never infer a new launch from a dropped connection. If an older backup lacks the receipt, keep dispatch paused for reconciliation. A model or account change applies to a future run and cannot silently move an active session.
+
+Extend J01/J02 with a commit between subscription and snapshot, stale and duplicate notifications, restore behind a cached client, simultaneous stop and approval decisions, and live device revocation. Assert convergence, valid state transitions and independent launch counts. These cases remain unexecuted.
+
+## Architect's conclusion
+
+Qualify one TypeScript host with SQLite, private HTTPS and a web client. Keep the original React/Vite baseline unless the bounded Svelte comparison demonstrates lower maintenance cost on the same journeys. Use a static app list and a replaceable picker. Delay a desktop wrapper, independent SDK and hosted relay. The first irreversible choices to avoid are plugin-owned records and provider sessions standing in for business identity.
