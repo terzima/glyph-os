@@ -1,0 +1,288 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
+import { models, type Message, type Model } from '../contracts'
+import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
+import { applyTheme, host, newId, onForeground, store } from './platform'
+import { AvatarSheet, ModelSheet, PromoteSheet, SettingsSheet } from './sheets'
+import { Sidebar } from './Sidebar'
+import { Composer, Messages } from './ThreadView'
+import { Avatar, Button, Logo, ThemeContext, themes, Txt, useColors, type ThemeName } from './ui'
+
+const NARROW = 760
+const LAYOUT = 'glyph.layout'
+const THEME = 'glyph.theme'
+
+const client = host ? new GlyphClient(host, store, newId) : null
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeName>(() => (store.get(THEME) === 'light' ? 'light' : 'dark'))
+  const colors = themes[theme]
+  useEffect(() => applyTheme(colors.base, theme === 'dark'), [colors, theme])
+  const changeTheme = (next: ThemeName) => {
+    store.set(THEME, next)
+    setTheme(next)
+  }
+  return (
+    <ThemeContext.Provider value={colors}>
+      <View style={{ flex: 1, backgroundColor: colors.base }}>
+        {client
+          ? <Connected client={client} theme={theme} onTheme={changeTheme} />
+          : <Splash title="Not connected">This phone build is a preview. Connecting it to your Glyph host isn’t available yet.</Splash>}
+      </View>
+    </ThemeContext.Provider>
+  )
+}
+
+function Splash({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <View testID="splash" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 10 }}>
+      <Logo size={56} />
+      <Txt role="heading" size={20} weight="600" style={{ marginTop: 8 }}>{title}</Txt>
+      {children ? <Txt tone="muted" style={{ textAlign: 'center', maxWidth: 340 }}>{children}</Txt> : null}
+    </View>
+  )
+}
+
+type WorkspaceProps = { client: GlyphClient; theme: ThemeName; onTheme(theme: ThemeName): void }
+
+function Connected(props: WorkspaceProps) {
+  const { client } = props
+  const state = useSyncExternalStore(client.subscribe, client.getState, client.getState)
+  useEffect(() => {
+    const stop = client.start()
+    const unsubscribe = onForeground(() => void client.refresh())
+    return () => {
+      unsubscribe()
+      stop()
+    }
+  }, [client])
+
+  if (state.snapshot) return <Workspace {...props} state={state} />
+  if (state.status === 'unauthorized') return <Splash title="Open Glyph from its link">This page needs the private link from your Glyph host. Open it again from there.</Splash>
+  if (state.status === 'offline') return <Splash title="Can’t reach Glyph">The host isn’t answering. Trying again…</Splash>
+  return <Splash title="Opening Glyph…" />
+}
+
+/** Which views are open on this device. Closing one never changes the work itself. */
+type Layout = { tabs: string[]; active: string | null; dm: string | null }
+type OpenSheet =
+  | { kind: 'settings' }
+  | { kind: 'model' }
+  | { kind: 'avatar'; agentId: string; fromSettings: boolean }
+  | { kind: 'promote'; messageId: string }
+
+function readLayout(): Layout {
+  try {
+    const saved = JSON.parse(store.get(LAYOUT) ?? '') as Partial<Layout>
+    const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((id) => typeof id === 'string') : []
+    return { tabs, active: saved.active ?? null, dm: saved.dm ?? null }
+  } catch {
+    return { tabs: [], active: null, dm: null }
+  }
+}
+
+function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: ClientState }) {
+  const colors = useColors()
+  const narrow = useWindowDimensions().width < NARROW
+  const { agents, threads, messages } = state.snapshot!
+  const [layout, setLayout] = useState(readLayout)
+  // Phones open to the list. A desktop window that becomes narrow stays in its conversation.
+  const [showList, setShowList] = useState(narrow)
+  const [sheet, setSheet] = useState<OpenSheet | null>(null)
+  const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
+  const activeRef = useRef(layout.active)
+  activeRef.current = layout.active
+
+  useEffect(() => store.set(LAYOUT, JSON.stringify(layout)), [layout])
+
+  const dms = threads.filter((thread) => thread.kind === 'dm')
+  const doug = agents.find((agent) => agent.name === 'Doug')
+  const home = dms.find((thread) => thread.id === layout.dm) ?? dms.find((thread) => thread.agentId === doug?.id) ?? dms[0]
+  const isNew = layout.active === NEW_CHAT || !home
+  const thread = isNew ? undefined : threads.find(({ id }) => id === layout.active) ?? home
+  const key = thread?.id ?? NEW_CHAT
+  const tabs = layout.tabs.flatMap((id) => threads.find((candidate) => candidate.id === id) ?? [])
+
+  const agentIndex = agents.findIndex((agent) => agent.id === thread?.agentId)
+  const agent = agents[agentIndex]
+  const threadMessages = messages.filter((message) => message.threadId === key)
+  const running = threadMessages.filter(({ status }) => status === 'queued' || status === 'running').at(-1)
+  const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === running?.id)
+  const model = chosenModels[key] ?? thread?.model ?? models[0]!
+
+  const sends = pendingSends(state, key)
+  const creating = isNew ? state.outbox.filter(({ command }) => command.type === 'create') : []
+  const sent = threadMessages.filter(({ role }) => role === 'user')
+  const pending = [...creating, ...sends].flatMap((entry) => {
+    const text = entry.command.type === 'send' ? entry.command.text : entry.followUp?.text ?? ''
+    // The message can arrive in a snapshot before its receipt does. Show it once.
+    const landed = entry.command.type === 'send' && sent.slice(entry.seen ?? 0).some((message) => message.text === text)
+    return landed ? [] : [{ id: entry.command.id, text }]
+  })
+
+  const open = (threadId: string) => {
+    const target = client.getState().snapshot?.threads.find(({ id }) => id === threadId)
+    if (!target) return
+    setLayout((now) => target.kind === 'dm'
+      ? { ...now, active: threadId, dm: threadId }
+      : { ...now, active: threadId, tabs: now.tabs.includes(threadId) ? now.tabs : [...now.tabs, threadId] })
+    setShowList(false)
+  }
+  const openNew = () => {
+    setLayout((now) => ({ ...now, active: NEW_CHAT }))
+    setShowList(false)
+  }
+  const closeTab = (id: string) => setLayout((now) => ({
+    ...now, tabs: now.tabs.filter((tab) => tab !== id), active: now.active === id ? null : now.active,
+  }))
+
+  const send = async () => {
+    if (thread) return client.send(thread.id, model)
+    try {
+      const receipt = await client.startChat(model)
+      // Stay put if the person has moved on. The chat is in the list either way.
+      if (receipt?.threadId && activeRef.current === NEW_CHAT) open(receipt.threadId)
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'The chat could not start.')
+    }
+  }
+  const [failure, setFailure] = useState<string | null>(null)
+  const notice = failure ?? state.notice
+  const dismiss = () => {
+    setFailure(null)
+    client.dismissNotice()
+  }
+
+  const cancel = (message: Message) => {
+    if (state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === message.id)) return
+    client.submit({ type: 'cancel', messageId: message.id }).catch((error: Error) => setFailure(error.message))
+  }
+
+  const promote = async (message: Message, title: string) => {
+    const from = activeRef.current
+    const receipt = await client.submit({ type: 'promote', sourceMessageId: message.id, title })
+    setSheet((now) => (now?.kind === 'promote' && now.messageId === message.id ? null : now))
+    if (receipt.threadId && activeRef.current === from) open(receipt.threadId)
+  }
+
+  const projectFor = (message: Message) =>
+    thread?.kind === 'project' ? undefined : threads.find((candidate) => candidate.sourceMessageId === message.id)?.id
+
+  const title = thread?.kind === 'dm' ? agent?.name ?? thread.title : thread?.title ?? 'New chat'
+  const subtitle = thread?.kind === 'dm' ? agent?.role : thread?.kind === 'project' ? `Project${agent ? ` with ${agent.name}` : ''}` : 'No agent'
+  const replier = agent?.name ?? 'Glyph'
+  const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
+  const closeSheet = () => setSheet(null)
+  const promoting = sheet?.kind === 'promote' ? messages.find(({ id }) => id === sheet.messageId) : undefined
+  const editing = sheet?.kind === 'avatar' ? agents.find(({ id }) => id === sheet.agentId) : undefined
+
+  // Both panes stay mounted at every width so a resize keeps the text box, its caret and its focus.
+  return (
+    <View style={{ flex: 1, flexDirection: 'row' }}>
+      <View testID="sidebar" style={{ display: narrow && !showList ? 'none' : 'flex', width: narrow ? '100%' : 288, backgroundColor: narrow ? colors.base : colors.panel }}>
+        <Sidebar state={state} currentId={narrow ? null : thread?.id ?? null} onOpen={open} onNewChat={openNew} onSettings={() => setSheet({ kind: 'settings' })} />
+      </View>
+
+      <View testID="conversation" role="main" style={{ display: narrow && showList ? 'none' : 'flex', flex: 1, minWidth: 0 }}>
+        {!narrow && (tabs.length > 0 || isNew) ? (
+          <View style={{ borderBottomWidth: 1, borderColor: colors.line }}>
+            <ScrollView horizontal role="tablist" aria-label="Open work" showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 10 }}>
+              {home ? <Tab id="home" title={agents.find(({ id }) => id === home.agentId)?.name ?? home.title} selected={thread?.id === home.id} onPress={() => open(home.id)} /> : null}
+              {tabs.map((tab) => <Tab key={tab.id} id={tab.id} title={tab.title} selected={thread?.id === tab.id} onPress={() => open(tab.id)} onClose={() => closeTab(tab.id)} />)}
+              {isNew ? <Tab id={NEW_CHAT} title="New chat" selected onPress={openNew} onClose={home ? () => closeTab(NEW_CHAT) : undefined} /> : null}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 62, paddingHorizontal: narrow ? 8 : 18, borderBottomWidth: 1, borderColor: colors.line }}>
+          {narrow ? <Button label="Back to chats" icon="back" iconOnly testID="back" onPress={() => setShowList(true)} /> : null}
+          {agent ? (
+            <Button label={`Change ${agent.name}’s avatar`} iconOnly testID="header-avatar" onPress={() => setSheet({ kind: 'avatar', agentId: agent.id, fromSettings: false })} style={{ borderRadius: 22, minWidth: 44, minHeight: 44 }}>
+              <Avatar emoji={agent.avatar} index={agentIndex} size={36} />
+            </Button>
+          ) : null}
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Txt role="heading" testID="thread-title" numberOfLines={1} size={15} weight="600">{title}</Txt>
+            <Txt numberOfLines={1} size={12.5} tone="muted">{subtitle}</Txt>
+          </View>
+          <View testID="simulated-label" style={{ paddingHorizontal: 10, paddingVertical: 3, borderRadius: 20, backgroundColor: colors.soft }}>
+            <Txt size={12} weight="500" tone="accent">Simulated</Txt>
+          </View>
+        </View>
+
+        {state.status === 'offline' || state.status === 'unauthorized' ? (
+          <Txt role="status" testID="connection-banner" size={13} tone="accent" style={{ paddingHorizontal: 18, paddingVertical: 8, backgroundColor: colors.soft }}>
+            {state.status === 'offline' ? 'Reconnecting. Drafts and unsent messages are kept on this device.' : 'Access ended. Open Glyph again from its host link. Your drafts are kept.'}
+          </Txt>
+        ) : null}
+
+        <Messages
+          key={`messages-${key}`} messages={threadMessages} pending={pending} agent={agent} offline={state.status !== 'live'}
+          empty={<Empty title={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'What’s on your mind?'}>{thread ? null : 'Pick a model below and start typing. No agent or project needed.'}</Empty>}
+          onPromote={thread?.kind === 'dm' ? (message) => setSheet({ kind: 'promote', messageId: message.id }) : undefined}
+          projectFor={projectFor} onOpenProject={open} onCancel={cancel}
+        />
+
+        {notice ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 14, marginBottom: 6, paddingLeft: 14, borderRadius: 12, backgroundColor: colors.soft }}>
+            <Txt role="alert" testID="notice" style={{ flex: 1, paddingVertical: 8 }}>{notice}</Txt>
+            <Button label="Dismiss" icon="close" iconOnly tone="muted" onPress={dismiss} />
+          </View>
+        ) : null}
+
+        <Composer
+          key={`composer-${key}`} text={draftText(state, key)} model={model} status={status}
+          placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'Start a new chat'}
+          busy={Boolean(running) || sends.length > 0 || creating.length > 0}
+          enterSends={!narrow} autoFocus={isNew && !showList}
+          onChange={(text) => client.setDraft(key, text)} onSend={() => void send()} onStop={running ? () => cancel(running) : undefined}
+          onPickModel={() => setSheet({ kind: 'model' })} onFocus={() => setShowList(false)}
+        />
+      </View>
+
+      {sheet?.kind === 'settings' ? (
+        <SettingsSheet narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId) => setSheet({ kind: 'avatar', agentId, fromSettings: true })} />
+      ) : null}
+      {sheet?.kind === 'model' ? (
+        <ModelSheet narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
+      ) : null}
+      {sheet?.kind === 'avatar' && editing ? (
+        <AvatarSheet
+          narrow={narrow} onClose={closeSheet} agent={editing} index={agents.indexOf(editing)}
+          onSave={async (avatar) => {
+            await client.submit({ type: 'avatar', agentId: editing.id, avatar })
+            setSheet((now) => (now === sheet ? (sheet.fromSettings ? { kind: 'settings' } : null) : now))
+          }}
+        />
+      ) : null}
+      {promoting ? (
+        <PromoteSheet
+          key={promoting.id} narrow={narrow} onClose={closeSheet} message={promoting} agent={agent}
+          alreadyStarting={state.outbox.some(({ command }) => command.type === 'promote' && command.sourceMessageId === promoting.id)}
+          onAccept={(name) => promote(promoting, name)}
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function Tab({ id, title, selected, onPress, onClose }: { id: string; title: string; selected: boolean; onPress(): void; onClose?: () => void }) {
+  const colors = useColors()
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', borderBottomWidth: 2, borderColor: selected ? colors.accent : 'transparent' }}>
+      <Pressable role="tab" aria-selected={selected} aria-label={title} testID={`tab-${id}`} onPress={onPress} style={{ minHeight: 44, justifyContent: 'center', paddingLeft: 12, paddingRight: onClose ? 4 : 12 }}>
+        <Txt numberOfLines={1} size={13.5} weight={selected ? '600' : '400'} tone={selected ? 'ink' : 'muted'} style={{ maxWidth: 190 }}>{title}</Txt>
+      </Pressable>
+      {onClose ? <Button label={`Close ${title}`} icon="close" iconOnly tone="muted" testID={`close-tab-${id}`} onPress={onClose} style={{ minWidth: 30, minHeight: 30 }} /> : null}
+    </View>
+  )
+}
+
+function Empty({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <View style={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+      <Txt role="heading" size={28} style={{ fontFamily: 'Georgia', textAlign: 'center' }}>{title}</Txt>
+      {children ? <Txt tone="muted" style={{ textAlign: 'center' }}>{children}</Txt> : null}
+    </View>
+  )
+}

@@ -1,0 +1,147 @@
+import { useRef, useState, type ReactNode } from 'react'
+import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
+import type { Agent, Message, Model } from '../contracts'
+import { growingInput } from './platform'
+import { Button, Txt, useColors } from './ui'
+
+export const COLUMN = { width: '100%', maxWidth: 780, alignSelf: 'center' } as const
+
+const statusText: Record<Message['status'], string> = {
+  queued: 'Queued',
+  running: 'Writing…',
+  completed: '',
+  canceled: 'Stopped',
+  unknown: 'Outcome unknown. Checking without running it again',
+}
+
+type MessagesProps = {
+  messages: Message[]
+  /** Text accepted on this device that the host has not confirmed. */
+  pending: { id: string; text: string }[]
+  agent: Agent | undefined
+  offline: boolean
+  empty: ReactNode
+  /** Omitted where a message cannot become a project. */
+  onPromote?(message: Message): void
+  projectFor(message: Message): string | undefined
+  onOpenProject(threadId: string): void
+  /** An unknown outcome holds up the thread until it resolves or the person gives up on it. */
+  onCancel(message: Message): void
+}
+
+export function Messages({ messages, pending, agent, offline, empty, onPromote, projectFor, onOpenProject, onCancel }: MessagesProps) {
+  const scroll = useRef<ScrollViewInstance>(null)
+  const pinned = useRef(true)
+  const latest = messages.at(-1)
+
+  const action = (message: Message) => {
+    if (message.status === 'unknown') return <Button label="Stop waiting" tone="accent" testID={`cancel-${message.id}`} onPress={() => onCancel(message)} style={compact} />
+    const project = projectFor(message)
+    if (project) return <Button label="Open project" tone="accent" icon="forward" testID={`open-project-${message.id}`} onPress={() => onOpenProject(project)} style={compact} />
+    if (!onPromote || message.status !== 'completed' || !message.text) return null
+    // Every message can start a project. The newest one gets the prominent invitation.
+    return message.id === latest?.id
+      ? <Button label="Start a project" tone="accent" icon="forward" testID={`promote-${message.id}`} onPress={() => onPromote(message)} style={compact} />
+      : <Button label="Start a project from this message" testID={`promote-${message.id}`} onPress={() => onPromote(message)} style={compact}><Txt size={12} tone="muted">+ Project</Txt></Button>
+  }
+
+  return (
+    <ScrollView
+      ref={scroll} testID="messages" style={{ flex: 1 }} keyboardShouldPersistTaps="handled" scrollEventThrottle={50}
+      contentContainerStyle={{ flexGrow: 1, padding: 18 }}
+      onContentSizeChange={() => pinned.current && scroll.current?.scrollToEnd({ animated: false })}
+      onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+        pinned.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 80
+      }}
+    >
+      <View style={[COLUMN, { flexGrow: 1, gap: 14 }]}>
+        {!messages.length && !pending.length ? empty : null}
+        {messages.map((message) => {
+          const mine = message.role === 'user'
+          const status = statusText[message.status]
+          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, 'simulated', status].filter(Boolean).join(' · ')
+          return (
+            <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? 'Simulated assistant'} text={message.text || (status ? '…' : '')}>
+              {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
+              {action(message)}
+            </Bubble>
+          )
+        })}
+        {pending.map(({ id, text }) => (
+          <Bubble key={id} testID={`pending-${id}`} mine author="You" text={text}>
+            <Txt size={12} tone="muted">{offline ? 'Waiting to reconnect. Saved on this device.' : 'Sending…'}</Txt>
+          </Bubble>
+        ))}
+      </View>
+    </ScrollView>
+  )
+}
+
+const compact = { minHeight: 32, minWidth: 32, paddingHorizontal: 6 }
+
+function Bubble({ mine, author, text, testID, children }: { mine: boolean; author: string; text: string; testID: string; children?: ReactNode }) {
+  const colors = useColors()
+  return (
+    <View testID={testID} aria-label={`${author} said`} role="group" style={{ alignItems: mine ? 'flex-end' : 'flex-start', gap: 3 }}>
+      <View style={{
+        maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 11, borderRadius: 18, backgroundColor: mine ? colors.mine : colors.soft,
+        borderBottomRightRadius: mine ? 5 : 18, borderBottomLeftRadius: mine ? 18 : 5,
+      }}>
+        <Txt selectable size={15} tone={mine ? 'onMine' : 'ink'}>{text}</Txt>
+      </View>
+      <View style={{ flexDirection: mine ? 'row-reverse' : 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>{children}</View>
+    </View>
+  )
+}
+
+type ComposerProps = {
+  text: string
+  model: Model
+  placeholder: string
+  /** A reply is running or a send is unconfirmed. Typing stays available. */
+  busy: boolean
+  status: string
+  enterSends: boolean
+  autoFocus: boolean
+  onChange(text: string): void
+  onSend(): void
+  onStop?: () => void
+  onPickModel(): void
+  onFocus(): void
+}
+
+export function Composer({ text, model, placeholder, busy, status, enterSends, autoFocus, onChange, onSend, onStop, onPickModel, onFocus }: ComposerProps) {
+  const colors = useColors()
+  const [focused, setFocused] = useState(false)
+  const send = () => {
+    if (!busy) onSend()
+  }
+  return (
+    <View style={{ paddingHorizontal: 14, paddingBottom: 14, paddingTop: 4 }}>
+      <View style={[COLUMN, { borderWidth: 1, borderColor: focused ? colors.accent : colors.line, borderRadius: 19, backgroundColor: colors.panel, padding: 7 }]}>
+        <TextInput
+          testID="composer" aria-label={placeholder} placeholder={placeholder} placeholderTextColor={colors.muted}
+          multiline value={text} onChangeText={onChange} autoFocus={autoFocus}
+          onFocus={() => { setFocused(true); onFocus() }} onBlur={() => setFocused(false)}
+          onKeyPress={(event) => {
+            const key = event.nativeEvent as { key: string; shiftKey?: boolean; isComposing?: boolean; keyCode?: number }
+            if (!enterSends || key.key !== 'Enter' || key.shiftKey || key.isComposing || key.keyCode === 229) return
+            event.preventDefault()
+            send()
+          }}
+          // 16px keeps iOS Safari from zooming the page on focus.
+          style={[{ color: colors.ink, fontSize: 16, lineHeight: 23, minHeight: 42, maxHeight: 220, paddingHorizontal: 9, paddingVertical: 9, textAlignVertical: 'top' }, growingInput]}
+        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9 }}>
+            <Txt size={13} tone="muted">{model} ▾</Txt>
+          </Button>
+          <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
+          {onStop
+            ? <Button label="Stop reply" icon="stop" iconOnly kind="soft" testID="stop-reply" onPress={onStop} />
+            : <Button label="Send" icon="up" iconOnly kind="primary" testID="send" disabled={busy || !text.trim()} onPress={send} />}
+        </View>
+      </View>
+    </View>
+  )
+}

@@ -4,6 +4,7 @@ import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -33,7 +34,7 @@ function setup(t: TestContext) {
     }
     rmSync(root, { recursive: true })
   })
-  const run = (stderr: 'inherit' | 'ignore' = 'inherit') => {
+  const run = (stderr: 'inherit' | 'ignore' | 'pipe' = 'inherit') => {
     const child = spawn(process.execPath, [entry, data, web], { stdio: ['ignore', 'pipe', stderr] })
     children.push(child)
     return child
@@ -136,4 +137,22 @@ test('the API and static files are limited to this origin, token and directory',
     assert.equal(response.status, 404, path)
     assert.equal(response.body.includes('secret'), false)
   }
+})
+
+test('the same local origin recovers after a temporary port conflict', async t => {
+  const { start, run } = setup(t)
+  const first = await start()
+  first.child.kill()
+  await once(first.child, 'exit')
+  const blocker = createServer()
+  t.after(() => blocker.close())
+  blocker.listen(Number(new URL(first.origin).port), '127.0.0.1')
+  await once(blocker, 'listening')
+  const retry = run('pipe')
+  const signal = AbortSignal.timeout(8000)
+  const ready = once(createInterface(retry.stdout!), 'line', {signal})
+  const [warning] = await once(retry.stderr!, 'data', {signal})
+  blocker.close()
+  assert.match(String(warning), /Waiting for local port/)
+  assert.equal(new URL((await ready)[0]).origin, first.origin)
 })

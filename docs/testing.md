@@ -1,6 +1,6 @@
 # Testing plan and protected journeys
 
-**Planned, unimplemented.** This is the initial coverage register. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
+**Coverage register.** The local prototype exercises parts of J01 and J02 through host tests and one two-client journey. J03–J08 are planned. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
 
 | ID | User promise and stimulus | Required evidence |
 | --- | --- | --- |
@@ -35,7 +35,9 @@ For F01 use one two-client handoff journey. Inject lost acknowledgements and sta
 4. [Bombadil](https://antithesishq.github.io/bombadil/browser/1-introduction.html) explores unexpected action sequences. Use it alongside deterministic tests. A successful campaign cannot establish coverage on its own.
 5. Agent behavior evaluation: record exactly what the fake receives. For authorized model trials compare the same fixtures over repeated runs, report omissions, unsupported claims, correct escalation, tool scope, cost and owner judgment. A plausible transcript cannot substitute for a file, receipt or successful restore.
 
-## First Bombadil experiment
+## Bombadil
+
+An isolated 12-second Bombadil 0.9.0 trial in Chrome 159 reached one acceptance, 86 tab closes and 49 reopen actions among 699 captured states. One source message produced one project. A disposable copy with a duplicated project in the state response triggered the uniqueness violation. This narrow check used synthetic custom clicks. It does not cover all the properties below.
 
 Pin and verify an exact release, browser and CLI help. Use a disposable local app, blocked external egress, synthetic owner, resettable DB and storage, no real provider keys, no host tools. Start serially. A fresh browser profile alone cannot reset backend effects. Follow the [upstream fuzzing guide](https://github.com/antithesishq/bombadil/blob/7e3056c32f31b85a186230ad52d779778df79b29/lib/bombadil-cli/src/skills/fuzzing.md).
 

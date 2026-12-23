@@ -73,6 +73,8 @@ test('J01 / J02: one project across two clients after a lost reply', {timeout: 4
   const composer = ui('composer')
   const text = 'Make a launch brief'
   await composer.fill(text)
+  await composer.dispatchEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })
+  assert.equal(await composer.inputValue(), text, 'IME confirmation must not send')
   await ui('send').click()
   const bubble = desktop.locator('[data-testid^="message-"]').filter({hasText: text}).first()
   const promote = bubble.locator('[data-testid^="promote-"]')

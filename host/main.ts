@@ -32,7 +32,7 @@ const expected = digest(`Bearer ${token}`)
 // WebKit scopes the pending outbox and settings to the origin. Rotate credentials, keep the port.
 const portPath = join(dataDirectory, 'loopback.port')
 const savedPort = existsSync(portPath) ? Number(readFileSync(portPath, 'utf8')) : 0
-if (savedPort && (!Number.isInteger(savedPort) || savedPort < 1024 || savedPort > 65535)) {
+if (savedPort !== 0 && (!Number.isInteger(savedPort) || savedPort < 1024 || savedPort > 65535)) {
   throw new Error('Invalid saved local port')
 }
 let origin = ''
@@ -159,6 +159,21 @@ const server = createServer(async (request, response) => {
     console.error(error)
     if (!response.headersSent) json(response, 500, { error: 'The host could not complete this request' })
   }
+})
+let remainingAttempts = 10
+server.on('error', (error: NodeJS.ErrnoException) => {
+  if (stopping) return
+  if (error.code === 'EADDRINUSE' && savedPort) {
+    if (remainingAttempts-- > 0) {
+      if (remainingAttempts === 9) console.error(`Waiting for local port ${savedPort} to become available.`)
+      setTimeout(() => { if (!stopping) server.listen(savedPort, '127.0.0.1') }, 500)
+      return
+    }
+    console.error('Another program is using the local address for your pending messages. Close that program, then quit and reopen Glyph OS.')
+  } else {
+    console.error('Cannot start the local host:', error.message)
+  }
+  process.exit(1)
 })
 server.on('listening', () => {
   const { port } = server.address() as AddressInfo

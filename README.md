@@ -11,6 +11,16 @@ A personal workspace where people can message their agents, turn selected conver
 - [Engineering workflow](docs/workflow.md) describes ownership, model selection and review.
 - [Work board](docs/board.md) is the current status and next proposed assignment.
 
+## Try the Mac prototype
+
+Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/bin/node`, Xcode command line tools and stable Rust with Cargo. Run `npm ci --ignore-scripts`, then `npm run build:mac`. Open `dist/Glyph OS.app` or copy it into your Applications folder. The ad hoc signature is for local testing. Node must remain installed. The first build downloads locked dependencies.
+
+Send a message to Doug. Open **+ Project** on a message, review the selected context, then create a project. Close the tab and reopen the project in the sidebar. The plus button beside the company name starts an unnamed chat. Model choices change demo labels only. Try synthetic content only.
+
+Closing the window keeps the host running. Quit with Command-Q. Reopen from the Dock to restore a hidden window. Data is local to `~/Library/Application Support/local.glyph.os`. The saved port preserves browser drafts and settings. If it stays busy, quit the conflicting process and reopen. For a separate trial use `GLYPH_TEST_DATA` with a new absolute directory when invoking the executable directly. Avoid editing the same draft on multiple clients. The last saved edit wins.
+
+Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
+
 ## Repository map
 
 Create each directory with its first working feature. Keep related behavior and its tests together.

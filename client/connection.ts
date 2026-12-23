@@ -1,0 +1,339 @@
+import type { Command, Model, Receipt, Snapshot } from '../contracts'
+
+export type Host = { baseUrl: string; token: string }
+export type KeyValueStore = {
+  keys(): string[]
+  get(key: string): string | null
+  set(key: string, value: string): void
+  remove(key: string): void
+}
+
+type WithoutId<C> = C extends unknown ? Omit<C, 'id'> : never
+export type Action = WithoutId<Command>
+
+export type Entry = {
+  command: Command
+  createdAt: number
+  /** First message of a new chat, sent once the chat exists. Its ID is fixed up front so a replay cannot send twice. */
+  followUp?: { id: string; text: string }
+  /** User messages already in the thread when this was sent. Lets a landed message be recognised before its receipt. */
+  seen?: number
+  receipt?: Receipt
+}
+/** An edit the host has not confirmed. commandId is set once that exact text is queued. */
+type LocalDraft = { text: string; commandId?: string }
+
+export type ClientState = {
+  snapshot: Snapshot | null
+  status: 'connecting' | 'live' | 'offline' | 'unauthorized'
+  outbox: Entry[]
+  drafts: Record<string, LocalDraft>
+  notice: string | null
+}
+
+/** Draft key for the chat that does not exist yet. Kept on this device only. */
+export const NEW_CHAT = 'new'
+
+const OUTBOX = 'glyph.outbox.'
+const DRAFT = 'glyph.draft.'
+const REQUEST_TIMEOUT = 10_000
+
+class Rejected extends Error {}
+class Unauthorized extends Error {}
+
+export function titleFrom(text: string) {
+  const line = Array.from(text.trim().split('\n')[0] ?? '')
+  return line.length > 56 ? `${line.slice(0, 55).join('').trimEnd()}…` : line.join('')
+}
+
+export function draftText(state: ClientState, key: string) {
+  const local = state.drafts[key]
+  if (local) return local.text
+  // The host still holds the old draft until it accepts the send.
+  const sending = state.outbox.some(({ command }) => command.type === 'send' && command.threadId === key)
+  return sending ? '' : state.snapshot?.drafts[key] ?? ''
+}
+
+export function pendingSends(state: ClientState, threadId: string) {
+  return state.outbox.filter(({ command }) => command.type === 'send' && command.threadId === threadId)
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+// Commands in one lane are delivered in order. A stuck lane never blocks another.
+const laneOf = (command: Command) =>
+  command.type === 'send' || command.type === 'draft' ? command.threadId
+  : command.type === 'avatar' ? command.agentId
+  : command.id
+
+export class GlyphClient {
+  private state: ClientState = { snapshot: null, status: 'connecting', outbox: [], drafts: {}, notice: null }
+  private listeners = new Set<() => void>()
+  private waiters = new Map<string, { resolve(receipt: Receipt): void; reject(error: Error): void }>()
+  private inFlight = new Set<string>()
+  private draftTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private pollTimer: ReturnType<typeof setTimeout> | undefined
+  private started = false
+  private fetching = false
+  private fetchAgain = false
+
+  private host: Host
+  private store: KeyValueStore
+  private newId: () => string
+
+  constructor(host: Host, store: KeyValueStore, newId: () => string) {
+    this.host = host
+    this.store = store
+    this.newId = newId
+    for (const key of store.keys()) {
+      const value = store.get(key)
+      if (value === null) continue
+      if (key.startsWith(DRAFT)) this.state.drafts[key.slice(DRAFT.length)] = { text: value }
+      if (key.startsWith(OUTBOX)) {
+        try {
+          this.state.outbox.push(JSON.parse(value) as Entry)
+        } catch {
+          store.remove(key)
+        }
+      }
+    }
+    this.state.outbox.sort((a, b) => a.createdAt - b.createdAt)
+  }
+
+  getState = () => this.state
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => void this.listeners.delete(listener)
+  }
+
+  start() {
+    this.started = true
+    for (const threadId of Object.keys(this.state.drafts)) this.syncDraftSoon(threadId)
+    this.pump()
+    void this.refresh()
+    return () => {
+      this.started = false
+      clearTimeout(this.pollTimer)
+      this.draftTimers.forEach((timer) => clearTimeout(timer))
+      this.draftTimers.clear()
+    }
+  }
+
+  dismissNotice() {
+    this.update({ notice: null })
+  }
+
+  /** Resolves when the host has accepted the command and the current snapshot includes it. */
+  submit(action: Action): Promise<Receipt> {
+    return this.track(this.enqueue(action))
+  }
+
+  setDraft(key: string, text: string) {
+    this.store.set(DRAFT + key, text)
+    this.update({ drafts: { ...this.state.drafts, [key]: { text } } })
+    this.syncDraftSoon(key)
+  }
+
+  send(threadId: string, model: Model) {
+    const text = draftText(this.state, threadId).trim()
+    if (!text) return
+    this.dropQueuedDrafts(threadId)
+    const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
+    this.enqueue({ type: 'send', threadId, text, model }, { seen })
+    this.releaseDraft(threadId)
+  }
+
+  startChat(model: Model): Promise<Receipt> | null {
+    const text = draftText(this.state, NEW_CHAT).trim()
+    if (!text) return null
+    const id = this.enqueue({ type: 'create', title: titleFrom(text), model }, { followUp: { id: this.newId(), text } })
+    this.releaseDraft(NEW_CHAT)
+    return this.track(id)
+  }
+
+  refresh = async (): Promise<void> => {
+    if (this.fetching) {
+      this.fetchAgain = true
+      return
+    }
+    this.fetching = true
+    clearTimeout(this.pollTimer)
+    // Only a read that began after the receipt is guaranteed to include its effect.
+    const accepted = this.state.outbox.filter((entry) => entry.receipt)
+    try {
+      const snapshot = (await this.request('/api/state')) as Snapshot
+      this.settle(accepted, snapshot)
+    } catch (error) {
+      this.update({ status: error instanceof Unauthorized ? 'unauthorized' : 'offline' })
+    }
+    this.fetching = false
+    if (!this.started || this.state.status === 'unauthorized') return
+    if (this.fetchAgain) {
+      this.fetchAgain = false
+      return this.refresh()
+    }
+    const active = this.state.outbox.length > 0
+      || this.state.snapshot?.messages.some((m) => m.status === 'queued' || m.status === 'running')
+    const delay = this.state.status === 'offline' ? 1500 : active ? 250 : 1200
+    this.pollTimer = setTimeout(() => void this.refresh(), delay)
+  }
+
+  private update(patch: Partial<ClientState>) {
+    this.state = { ...this.state, ...patch }
+    this.listeners.forEach((listener) => listener())
+  }
+
+  private track(id: string) {
+    return new Promise<Receipt>((resolve, reject) => this.waiters.set(id, { resolve, reject }))
+  }
+
+  private enqueue(action: Action, extra: Pick<Entry, 'followUp' | 'seen'> = {}, id = this.newId()) {
+    const entry: Entry = { command: { ...action, id } as Command, createdAt: Date.now(), ...extra }
+    // Saved before transmission so a reload retries the same ID and payload.
+    this.store.set(OUTBOX + id, JSON.stringify(entry))
+    this.update({ outbox: [...this.state.outbox, entry] })
+    this.pump()
+    return id
+  }
+
+  private pump() {
+    if (!this.started) return
+    const busy = new Set<string>()
+    for (const entry of this.state.outbox) {
+      if (entry.receipt) continue
+      const lane = laneOf(entry.command)
+      if (!busy.has(lane) && !this.inFlight.has(entry.command.id)) void this.deliver(entry)
+      busy.add(lane)
+    }
+  }
+
+  private async deliver(entry: Entry) {
+    const { id } = entry.command
+    this.inFlight.add(id)
+    for (let attempt = 0; this.started; attempt++) {
+      try {
+        const body = JSON.stringify(entry.command)
+        this.accept(entry, (await this.request('/api/command', { method: 'POST', body })) as Receipt)
+        break
+      } catch (error) {
+        if (error instanceof Unauthorized) {
+          this.update({ status: 'unauthorized' })
+          return
+        }
+        if (error instanceof Rejected) {
+          this.reject(entry, error)
+          break
+        }
+        // No definite answer. The host may have acted, so repeat this ID and never mint another.
+        await wait(Math.min(400 * 2 ** attempt, 4000))
+      }
+    }
+    this.inFlight.delete(id)
+    this.pump()
+    if (this.started) void this.refresh()
+  }
+
+  private accept(entry: Entry, receipt: Receipt) {
+    const { id } = entry.command
+    this.update({ outbox: this.state.outbox.map((e) => (e.command.id === id ? { ...e, receipt } : e)) })
+    if (entry.command.type === 'create' && entry.followUp && receipt.threadId) {
+      const { text, id: sendId } = entry.followUp
+      this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model }, { seen: 0 }, sendId)
+    }
+    this.store.remove(OUTBOX + id)
+  }
+
+  private reject(entry: Entry, error: Error) {
+    const { command } = entry
+    this.store.remove(OUTBOX + command.id)
+    this.update({ outbox: this.state.outbox.filter((e) => e.command.id !== command.id) })
+    if (command.type === 'send') this.restoreText(command.threadId, command.text)
+    if (command.type === 'create' && entry.followUp) this.restoreText(NEW_CHAT, entry.followUp.text)
+    const waiter = this.waiters.get(command.id)
+    this.waiters.delete(command.id)
+    if (waiter) waiter.reject(error)
+    else this.update({ notice: error.message })
+  }
+
+  private restoreText(key: string, text: string) {
+    const newer = this.state.drafts[key]?.text
+    this.setDraft(key, newer ? `${text}\n\n${newer}` : text)
+  }
+
+  private settle(accepted: Entry[], snapshot: Snapshot) {
+    const done = new Set(accepted.map((entry) => entry.command.id))
+    const drafts = { ...this.state.drafts }
+    for (const { command } of accepted) {
+      if (command.type === 'draft' && drafts[command.threadId]?.commandId === command.id) {
+        delete drafts[command.threadId]
+        this.store.remove(DRAFT + command.threadId)
+      }
+    }
+    const unchanged = this.state.snapshot?.revision === snapshot.revision
+    if (done.size || !unchanged || this.state.status !== 'live') {
+      this.update({
+        status: 'live',
+        snapshot: unchanged ? this.state.snapshot : snapshot,
+        drafts,
+        outbox: this.state.outbox.filter((entry) => !done.has(entry.command.id)),
+      })
+    }
+    for (const { command, receipt } of accepted) {
+      this.waiters.get(command.id)?.resolve(receipt!)
+      this.waiters.delete(command.id)
+    }
+  }
+
+  private syncDraftSoon(key: string) {
+    if (key === NEW_CHAT) return
+    clearTimeout(this.draftTimers.get(key))
+    this.draftTimers.set(key, setTimeout(() => {
+      this.draftTimers.delete(key)
+      const local = this.state.drafts[key]
+      if (!local) return
+      this.dropQueuedDrafts(key)
+      const commandId = this.newId()
+      this.update({ drafts: { ...this.state.drafts, [key]: { text: local.text, commandId } } })
+      this.enqueue({ type: 'draft', threadId: key, text: local.text }, {}, commandId)
+    }, 350))
+  }
+
+  /** Superseded drafts that are not on the wire must not land after a newer edit or a send. */
+  private dropQueuedDrafts(threadId: string) {
+    clearTimeout(this.draftTimers.get(threadId))
+    this.draftTimers.delete(threadId)
+    const stale = this.state.outbox.filter(({ command, receipt }) =>
+      command.type === 'draft' && command.threadId === threadId && !receipt && !this.inFlight.has(command.id))
+    stale.forEach(({ command }) => this.store.remove(OUTBOX + command.id))
+    if (stale.length) this.update({ outbox: this.state.outbox.filter((entry) => !stale.includes(entry)) })
+  }
+
+  private releaseDraft(key: string) {
+    const drafts = { ...this.state.drafts }
+    delete drafts[key]
+    this.store.remove(DRAFT + key)
+    this.update({ drafts })
+  }
+
+  private async request(path: string, init: { method?: string; body?: string } = {}): Promise<unknown> {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT)
+    try {
+      const response = await fetch(this.host.baseUrl + path, {
+        ...init,
+        cache: 'no-store',
+        signal: abort.signal,
+        headers: { Authorization: `Bearer ${this.host.token}`, 'Content-Type': 'application/json' },
+      })
+      const body = (await response.json().catch(() => null)) as { error?: string } | null
+      if (response.status === 401) throw new Unauthorized('Access expired')
+      const definite = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)
+      if (definite) throw new Rejected(body?.error ?? 'Glyph could not do that.')
+      if (!response.ok || body === null) throw new Error('No definite answer from the host')
+      return body
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
