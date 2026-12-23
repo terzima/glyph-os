@@ -2,6 +2,8 @@
 
 Status: proposed for the first build. Product behaviors are in [PRODUCT.md](../PRODUCT.md). Record later material changes with reason, rejected alternative, data impact and rollback.
 
+See the [platform research](platform-research.md) for alternatives under evaluation. No stack has been adopted.
+
 ## One product, explicit owners
 
 Start with a pnpm TypeScript workspace, React/Vite web client, Fastify API, PostgreSQL with Drizzle migrations and a separate durable worker process. Prove tooling compatibility before pinning. The first deployment target is a private Mac Mini with external storage. Keep Linux viable through portable adapters and configuration. No service per feature.
