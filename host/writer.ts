@@ -1,7 +1,9 @@
 // Worker thread. The only code that opens the database.
 import { join } from 'node:path'
 import { parentPort, workerData } from 'node:worker_threads'
-import { FakeProvider } from './provider.ts'
+import { homedir } from 'node:os'
+import { Profiles, ProfileError } from './profiles.ts'
+import { personal, Runtime } from './runtime.ts'
 import { CommandError, Store } from './store.ts'
 
 export type Request = { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
@@ -9,7 +11,8 @@ export type Reply = { seq: number; status: number; body: unknown }
 
 const port = parentPort!
 const directory = workerData as string
-const store = new Store(join(directory, 'glyph.sqlite'), new FakeProvider(join(directory, 'fake-provider.sqlite')))
+const profiles = new Profiles(personal(directory) ? join(homedir(), 'Glyph OS', 'Agents') : join(directory, 'agents'))
+const store = new Store(join(directory, 'glyph.sqlite'), new Runtime(directory), Date.now, profiles)
 
 let timer: NodeJS.Timeout | undefined
 function pump() {
@@ -23,7 +26,7 @@ function handle(request: Exclude<Request, { type: 'close' }>): Reply {
     const body = request.type === 'state' ? store.snapshot() : store.execute(request.body)
     return { seq: request.seq, status: 200, body }
   } catch (error) {
-    if (error instanceof CommandError) return { seq: request.seq, status: error.status, body: { error: error.message } }
+    if (error instanceof CommandError || error instanceof ProfileError) return { seq: request.seq, status: error.status, body: { error: error.message } }
     console.error(error)
     return { seq: request.seq, status: 500, body: { error: 'The host could not save this. Try again.' } }
   }

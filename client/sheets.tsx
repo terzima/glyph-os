@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { Pressable, TextInput, View } from 'react-native'
-import { models, type Agent, type Message, type Model } from '../contracts'
-import { titleFrom } from './connection'
+import { useState, useEffect } from 'react'
+import { Pressable, View } from 'react-native'
+import { models, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
+import type { GlyphClient } from './connection'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
 
 type SheetProps = { narrow: boolean; onClose(): void }
@@ -18,24 +18,66 @@ function Choice({ label, detail, selected, testID, onPress }: { label: string; d
   )
 }
 
-function useField() {
-  const colors = useColors()
-  return { color: colors.ink, fontSize: 16, minHeight: 46, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base }
+function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(model: Model): void; model?: Model }) {
+  const [accounts, setAccounts] = useState<Accounts>()
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function refresh() {
+    setBusy(true)
+    setNotice('')
+    try { setAccounts(await client.accounts()) }
+    catch { setNotice('Unable to check accounts. Try refreshing.') }
+    finally { setBusy(false) }
+  }
+  useEffect(() => { void refresh() }, [client])
+  async function login(id: ProviderId) {
+    setBusy(true)
+    try {
+      await client.login(id)
+      setNotice('Finish signing in with the provider in Terminal, then refresh here.')
+    } catch { setNotice('Could not start sign-in. Check the CLI installation.') }
+    finally { setBusy(false) }
+  }
+  return <View style={{ gap: 6 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+      <Txt weight="600">Connections</Txt>
+      <Button label={busy ? 'Checking…' : 'Refresh'} disabled={busy} onPress={refresh} testID="refresh-accounts" />
+    </View>
+    {providers.map(id => {
+      const status = accounts?.[id]
+      const name = liveModels[id]
+      const detail = status === 'missing' ? 'Install ' + (id === 'google' ? 'agy' : id) + ' on the Mac'
+        : status === 'unsupported' ? (id === 'google' ? 'Check account quota and hooks' : 'Subscription unavailable')
+        : status === 'disabled' ? 'Mac app only' : status === 'signed-out' ? 'Signed out'
+        : status === 'connected' ? 'Connected' : 'Checking…'
+      if (status === 'connected' && onPick) return <Choice key={id} label={name} detail="Live" selected={model === name}
+        testID={'choose-' + id} onPress={() => onPick(name)} />
+      return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingLeft: 12 }}>
+        <View style={{ flex: 1 }}><Txt weight="500">{name}</Txt><Txt size={13} tone="muted">{detail}</Txt></View>
+        {status === 'signed-out' || status === 'unsupported'
+          ? <Button label="Sign in" kind="soft" testID={'login-' + id} disabled={busy} onPress={() => login(id)} /> : null}
+      </View>
+    })}
+    {notice ? <Txt role="status">{notice}</Txt> : null}
+    <Txt size={13} tone="muted">Uses the provider’s own Mac CLI and default model. Live requests use your account limits. Google is optional. Use a personal account with Antigravity CLI.</Txt>
+  </View>
 }
 
-export function ModelSheet({ model, onPick, ...sheet }: SheetProps & { model: Model; onPick(model: Model): void }) {
+export function ModelSheet({ client, model, onPick, ...sheet }: SheetProps & { client: GlyphClient; model: Model; onPick(model: Model): void }) {
   return (
     <Sheet title="Model" testID="model-sheet" {...sheet}>
+      <Connections client={client} model={model} onPick={onPick} />
+      <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>
-        {models.map((name, index) => <Choice key={name} label={name} detail="simulated" selected={name === model} testID={`model-${index}`} onPress={() => onPick(name)} />)}
+        {models.filter(name => !providerFor(name)).map((name, index) => <Choice key={name} label={name} detail="simulated" selected={name === model} testID={`model-${index}`} onPress={() => onPick(name)} />)}
       </View>
-      <Txt size={13} tone="muted">Used from your next message. These are labels in this prototype. No provider is called.</Txt>
+      <Txt size={13} tone="muted">Demo replies stay on this Mac.</Txt>
     </Sheet>
   )
 }
 
-export function SettingsSheet({ theme, agents, onTheme, onAvatar, ...sheet }: SheetProps & {
-  theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void; onAvatar(agentId: string): void
+export function SettingsSheet({ client, theme, agents, onTheme, onAvatar, ...sheet }: SheetProps & {
+  client: GlyphClient; theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void; onAvatar(agentId: string): void
 }) {
   return (
     <Sheet title="Settings" testID="settings-sheet" {...sheet}>
@@ -44,94 +86,16 @@ export function SettingsSheet({ theme, agents, onTheme, onAvatar, ...sheet }: Sh
         <Choice label="Light" selected={theme === 'light'} testID="theme-light" onPress={() => onTheme('light')} />
       </View>
       <View style={{ gap: 2 }}>
-        <Txt role="heading" size={12} weight="600" tone="muted" style={{ paddingHorizontal: 12, marginBottom: 4 }}>Avatars</Txt>
+        <Txt role="heading" size={12} weight="600" tone="muted" style={{ paddingHorizontal: 12, marginBottom: 4 }}>Agents</Txt>
         {agents.map((agent, index) => (
-          <Button key={agent.id} label={`Change ${agent.name}’s avatar`} testID={`edit-avatar-${agent.id}`} onPress={() => onAvatar(agent.id)} style={{ justifyContent: 'flex-start', gap: 12, minHeight: 54 }}>
+          <Button key={agent.id} label={`Edit ${agent.name}`} testID={`edit-avatar-${agent.id}`} onPress={() => onAvatar(agent.id)} style={{ justifyContent: 'flex-start', gap: 12, minHeight: 54 }}>
             <Avatar emoji={agent.avatar} index={index} size={34} />
             <Txt weight="500" style={{ flex: 1 }}>{agent.name}</Txt>
-            <Txt size={13} tone="muted">Change</Txt>
+            <Txt size={13} tone="muted">Edit</Txt>
           </Button>
         ))}
       </View>
-      <Txt size={13} tone="muted">This is a simulated workspace. Agents and replies are samples, and no AI account or billing is connected.</Txt>
+      <Connections client={client} />
     </Sheet>
   )
-}
-
-const EMOJI = ['🧭', '🦉', '🎬', '📊', '📣', '🎨', '🐻', '🦊', '🐙', '🐝', '🌿', '🌻', '☕', '⚡', '🚀', '🛠️', '📚', '🔭', '🎧', '🍋', '🪴', '🌊', '⭐', '🤖']
-
-export function AvatarSheet({ agent, index, onSave, ...sheet }: SheetProps & { agent: Agent; index: number; onSave(emoji: string): Promise<unknown> }) {
-  const colors = useColors()
-  const field = useField()
-  const [emoji, setEmoji] = useState(agent.avatar)
-  const { busy, error, run, clear } = useSubmit()
-  const choose = (value: string) => {
-    setEmoji(value)
-    clear()
-  }
-  return (
-    <Sheet title={`${agent.name}’s avatar`} testID="avatar-sheet" {...sheet}>
-      <View style={{ alignItems: 'center' }}><Avatar emoji={emoji.trim() || agent.avatar} index={index} size={72} /></View>
-      <View role="radiogroup" aria-label="Emoji" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 4 }}>
-        {EMOJI.map((option) => (
-          <Pressable key={option} role="radio" aria-checked={option === emoji} aria-label={`Use ${option}`} testID={`emoji-${option}`} onPress={() => choose(option)}
-            style={{ width: 46, height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: option === emoji ? colors.soft : 'transparent', borderWidth: 1, borderColor: option === emoji ? colors.accent : 'transparent' }}>
-            <Txt size={23}>{option}</Txt>
-          </Pressable>
-        ))}
-      </View>
-      <TextInput aria-label="Any emoji" testID="emoji-input" value={emoji} onChangeText={choose} maxLength={16} selectTextOnFocus style={[field, { textAlign: 'center' }]} />
-      {error}
-      <Button kind="primary" label={busy ? 'Saving…' : 'Save avatar'} testID="avatar-save" disabled={busy || !emoji.trim()} onPress={() => run(() => onSave(emoji.trim()))} />
-    </Sheet>
-  )
-}
-
-export function PromoteSheet({ message, agent, alreadyStarting, onAccept, ...sheet }: SheetProps & {
-  message: Message; agent: Agent | undefined; alreadyStarting: boolean; onAccept(title: string): Promise<unknown>
-}) {
-  const colors = useColors()
-  const field = useField()
-  const [title, setTitle] = useState(() => titleFrom(message.text))
-  const { busy, error, run } = useSubmit()
-  const waiting = busy || alreadyStarting
-  const name = agent?.name ?? 'this agent'
-  return (
-    <Sheet title="Start a project?" testID="promote-sheet" {...sheet}>
-      <Txt tone="muted">Opens a fresh thread with {name} in its own tab. This chat stays as it is.</Txt>
-      <View style={{ gap: 6 }}>
-        <Txt size={12.5} weight="600" tone="muted">Name</Txt>
-        <TextInput aria-label="Project name" testID="project-title" value={title} onChangeText={setTitle} maxLength={120} style={field} />
-      </View>
-      <View style={{ gap: 6 }}>
-        <Txt size={12.5} weight="600" tone="muted">Goes with it</Txt>
-        <View testID="promote-context" style={{ padding: 13, borderRadius: 12, backgroundColor: colors.soft, gap: 3 }}>
-          <Txt size={12.5} tone="muted">{message.role === 'user' ? 'You' : name}</Txt>
-          <Txt>{message.text}</Txt>
-        </View>
-        <Txt size={12.5} tone="muted">Only this message is copied. Nothing else from the chat is shared.</Txt>
-      </View>
-      {error}
-      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 }}>
-        <Button label="Stay in chat" tone="muted" testID="promote-decline" onPress={sheet.onClose} />
-        <Button kind="primary" label={waiting ? 'Starting…' : 'Start project'} testID="promote-accept" disabled={waiting || !title.trim()} onPress={() => run(() => onAccept(title.trim()))} />
-      </View>
-    </Sheet>
-  )
-}
-
-function useSubmit() {
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
-  const run = async (work: () => Promise<unknown>) => {
-    setBusy(true)
-    setMessage('')
-    try {
-      await work()
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'That did not work.')
-    }
-    setBusy(false)
-  }
-  return { busy, run, clear: () => setMessage(''), error: message ? <Txt role="alert" testID="sheet-error" tone="accent">{message}</Txt> : null }
 }

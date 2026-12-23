@@ -63,7 +63,7 @@ export function Logo({ size = 28 }: { size?: number }) {
   )
 }
 
-const tints = ['#ffc78b', '#97dfcc', '#c7baff', '#9bccff']
+const tints = ['#ffe17d', '#97dfcc', '#9bccff', '#ccd8ea']
 export function Avatar({ emoji, index, size = 38 }: { emoji: string; index: number; size?: number }) {
   return (
     <View aria-hidden style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: tints[Math.max(0, index) % tints.length] }}>
@@ -94,7 +94,7 @@ export function Button({ onPress, label, testID, kind = 'plain', icon, iconOnly,
       style={(state) => {
         const lit = state.pressed || (state as { hovered?: boolean }).hovered
         return [
-          { minHeight: 40, minWidth: 40, paddingHorizontal: iconOnly ? 0 : 13, borderRadius: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+          { minHeight: 40, minWidth: 40, paddingHorizontal: iconOnly ? 0 : 13, borderRadius: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, outlineColor: colors.accent },
           { backgroundColor: kind === 'primary' ? colors.hot : kind === 'soft' || lit ? colors.soft : 'transparent', opacity: disabled ? 0.45 : kind === 'primary' && lit ? 0.88 : 1 },
           style,
         ]
@@ -109,21 +109,37 @@ export function Button({ onPress, label, testID, kind = 'plain', icon, iconOnly,
 /** aria-current is valid on the web but missing from React Native's types. */
 export const currentPage = (current: boolean): object => (current ? { 'aria-current': 'page' } : {})
 
-export function Sheet({ title, testID, narrow, onClose, children }: { title: string; testID: string; narrow: boolean; onClose(): void; children: ReactNode }) {
+type SheetProps = {
+  title: string
+  testID: string
+  narrow: boolean
+  /** Fixed, larger frame for editors, so switching sections does not resize it. */
+  tall?: boolean
+  /** Stay in view above and below the scrolling content. */
+  header?: ReactNode
+  footer?: ReactNode
+  /** Changing this starts the content at the top again. */
+  page?: string
+  onClose(): void
+  children: ReactNode
+}
+export function Sheet({ title, testID, narrow, tall, header, footer, page, onClose, children }: SheetProps) {
   const colors = useColors()
   return (
     // React Native Web ignores Escape and focus trapping until an entry animation ends, so there is none.
     <Modal transparent animationType="none" onRequestClose={onClose}>
       <View style={{ flex: 1, alignItems: 'center', justifyContent: narrow ? 'flex-end' : 'center', padding: narrow ? 0 : 20, backgroundColor: 'rgba(6,10,18,0.62)' }}>
         <Pressable aria-hidden tabIndex={-1} onPress={onClose} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} />
-        <View testID={testID} style={{ width: '100%', maxWidth: narrow ? undefined : 440, maxHeight: '90%', backgroundColor: colors.panel, borderRadius: 22, borderBottomLeftRadius: narrow ? 0 : 22, borderBottomRightRadius: narrow ? 0 : 22 }}>
+        <View testID={testID} style={{ width: '100%', maxWidth: narrow ? undefined : tall ? 620 : 440, height: tall ? '90%' : undefined, maxHeight: tall && !narrow ? 720 : '90%', backgroundColor: colors.panel, borderRadius: 22, borderBottomLeftRadius: narrow ? 0 : 22, borderBottomRightRadius: narrow ? 0 : 22 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 22, paddingRight: 12, paddingTop: 14 }}>
             <Txt role="heading" size={19} weight="600" style={{ flex: 1, letterSpacing: -0.4 }}>{title}</Txt>
             <Button label="Close" icon="close" iconOnly tone="muted" testID="sheet-close" onPress={onClose} />
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 8, paddingBottom: 24, gap: 14 }}>
+          {header}
+          <ScrollView key={page} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: tall ? 1 : undefined, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 24, gap: 14 }}>
             {children}
           </ScrollView>
+          {footer}
         </View>
       </View>
     </Modal>

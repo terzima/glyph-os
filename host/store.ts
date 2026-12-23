@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { models } from '../contracts/index.ts'
+import type { Profiles } from './profiles.ts'
+import { models, livePrompt, providerFor } from '../contracts/index.ts'
 import type { Agent, Command, Message, Model, Receipt, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
@@ -13,7 +14,7 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql']
+const migrations = ['001.sql', '002.sql']
 const CONTEXT_MESSAGES = 20
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
@@ -24,15 +25,22 @@ export class Store {
   provider: Provider
   now: () => number
 
-  constructor(path: string, provider: Provider, now: () => number = Date.now) {
+  profiles?: Profiles
+  private prompts = new Map<string, string>()
+
+  constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles) {
+    this.profiles = profiles
     this.provider = provider
     this.now = now
     this.db = new DatabaseSync(path)
     // The exclusive lock makes a second host on the same data directory fail at startup.
     this.db.exec(`PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON`)
+    const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
+    if (version === 1 && path !== ':memory:') {
+      this.db.prepare('VACUUM INTO ?').run(path + '.v1-' + randomUUID() + '.backup')
+    }
     this.transaction(() => {
-      const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       if (version > migrations.length) throw new Error(`Database version ${version} is newer than this host`)
       for (const file of migrations.slice(version)) {
         this.db.exec(readFileSync(new URL(`./migrations/${file}`, import.meta.url), 'utf8'))
@@ -40,6 +48,9 @@ export class Store {
       this.db.exec(`PRAGMA user_version = ${migrations.length}`)
       // A launch interrupted by a crash may or may not have been accepted.
       for (const run of this.runs('launching')) this.toUnknown(run)
+      for (const run of this.runs('queued')) {
+        if (providerFor(run.model)) this.settle(run, 'done', 'canceled', '')
+      }
     })
   }
 
@@ -51,13 +62,13 @@ export class Store {
   snapshot(): Snapshot {
     const { revision } = this.db.prepare('SELECT revision FROM meta').get() as { revision: number }
     const agents = this.db.prepare('SELECT id, name, role, avatar FROM agents ORDER BY seq').all() as unknown as Agent[]
-    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId FROM threads ORDER BY seq')
-      .all().map(({ sourceMessageId, ...thread }) =>
-        (sourceMessageId ? { ...thread, sourceMessageId } : thread) as unknown as Thread)
-    const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status FROM messages ORDER BY seq')
-      .all() as unknown as Message[]
+    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds FROM threads ORDER BY seq')
+      .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) =>
+        (sourceMessageId ? { ...thread, sourceMessageId, ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}) } : thread) as unknown as Thread)
+    const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status, result FROM messages ORDER BY seq')
+      .all().map(({ result, ...m }) => result ? { ...m, result: JSON.parse(String(result)) } : m) as unknown as Message[]
     const drafts = this.db.prepare('SELECT threadId, text FROM drafts').all() as { threadId: string; text: string }[]
-    return { revision, agents, threads, messages, drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
+    return { revision, agents: agents.map(a => this.profiles?.read(a) ?? a), threads, messages, drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
   }
 
   execute(input: unknown): Receipt {
@@ -105,6 +116,11 @@ export class Store {
         // Text already received outranks a stale report that nothing has started.
         return this.settle(run, 'attached', run.text ? 'running' : 'queued', run.text)
       }
+      if (evidence.state === 'failed' || evidence.result) {
+        const result = evidence.state === 'failed' ? { error: evidence.error } : evidence.result
+        this.db.prepare('UPDATE messages SET result = ? WHERE id = ?').run(JSON.stringify(result), run.id)
+        if (evidence.state === 'failed') return this.settle(run, 'done', 'canceled', '')
+      }
       if (evidence.state === 'completed') return this.settle(run, 'done', 'completed', evidence.text)
       this.settle(run, 'attached', 'running', evidence.text.length > run.text.length ? evidence.text : run.text)
     })
@@ -121,6 +137,7 @@ export class Store {
       return built
     })
     if (!input) return
+    this.prompts.delete(run.id)
     try {
       this.provider.launch(run.id, input)
     } catch {
@@ -138,6 +155,7 @@ export class Store {
   }
 
   private input(run: Run): RunInput {
+    if (providerFor(run.model)) return { model: run.model, agent: null, messages: [], prompt: this.prompts.get(run.id) }
     const agent = this.db.prepare('SELECT a.name, a.role FROM threads t JOIN agents a ON a.id = t.agentId WHERE t.id = ?')
       .get(run.threadId) as { name: string; role: string } | undefined
     const messages = this.db.prepare(`SELECT role, text FROM messages
@@ -180,11 +198,23 @@ export class Store {
   private apply(command: Command): Receipt {
     switch (command.type) {
       case 'send': {
-        this.thread(command.threadId)
+        const thread = this.thread(command.threadId)
+        let prompt
+        if (providerFor(command.model)) {
+          const state = this.snapshot()
+          const agent = state.agents.find(a => a.id === thread.agentId)
+          if (agent?.profile?.error) throw new CommandError(409, agent.profile.error)
+          prompt = livePrompt(command.model, command.text, agent, thread, state.messages)
+          if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
+          if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
+            throw new CommandError(409, 'Wait for the current response or stop it first.')
+          }
+        }
         this.db.prepare('UPDATE threads SET model = ? WHERE id = ?').run(command.model, command.threadId)
         this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
+        if (prompt) this.prompts.set(messageId, prompt)
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
@@ -195,14 +225,28 @@ export class Store {
         const source = this.message(command.sourceMessageId)
         // Two devices may accept the same suggestion under different command IDs.
         const existing = this.db.prepare('SELECT id FROM threads WHERE sourceMessageId = ?').get(source.id)
-        if (existing) return { threadId: existing.id as string }
+        if (existing) {
+          const project = this.thread(String(existing.id))
+          if (command.brief && (project.brief !== command.brief || project.title !== command.title ||
+              String(project.sourceIds) !== JSON.stringify(command.sourceIds))) {
+            throw new CommandError(409, 'This message already started a project. Choose another starting message.')
+          }
+          return { threadId: existing.id as string }
+        }
         if (source.status === 'queued' || source.status === 'running' || source.status === 'unknown') {
           throw new CommandError(409, 'Wait for this message to finish, or cancel it, before starting a project from it')
         }
         if (!source.text) throw new CommandError(409, 'This message has no content to start a project from')
         const origin = this.thread(source.threadId)
         const threadId = this.addThread(command.title, 'project', origin.agentId, origin.model, source.id)
-        this.addMessage(threadId, source.role, source.text, source.model, source.status)
+        if (command.brief && command.sourceIds) {
+          for (const id of command.sourceIds) {
+            const selected = this.message(id)
+            if (selected.threadId !== source.threadId || selected.status !== 'completed') throw new CommandError(409, 'Invalid project selection')
+          }
+          this.db.prepare('UPDATE threads SET brief = ?, sourceIds = ? WHERE id = ?').run(command.brief, JSON.stringify(command.sourceIds), threadId)
+          this.addMessage(threadId, 'user', command.brief, origin.model, 'completed')
+        } else this.addMessage(threadId, source.role, source.text, source.model, source.status)
         return { threadId }
       }
       case 'cancel': {
@@ -211,6 +255,7 @@ export class Store {
         if (message.status === 'canceled') return receipt
         const run = this.runs('queued', 'launching', 'attached', 'reconcile').find(run => run.id === message.id)
         if (!run) throw new CommandError(409, 'This message has already finished')
+        this.prompts.delete(run.id)
         this.settle(run, run.phase === 'queued' ? 'done' : 'canceling', 'canceled', run.text)
         return receipt
       }
@@ -223,7 +268,18 @@ export class Store {
           this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         }
         return { threadId: command.threadId }
+      case 'profile':
       case 'avatar':
+        if (this.profiles) {
+          const seed = this.db.prepare('SELECT id, name, role, avatar FROM agents WHERE id = ?').get(command.agentId) as Agent | undefined
+          if (!seed) throw new CommandError(404, 'Agent not found')
+          const current = this.profiles.read(seed)
+          this.profiles.save(seed, command.type === 'profile' ? command : {
+            ...current, ...current.profile!, ...command, type: 'profile',
+          })
+          return {}
+        }
+        if (command.type === 'profile') throw new CommandError(400, 'Profiles unavailable')
         if (!this.db.prepare('UPDATE agents SET avatar = ? WHERE id = ?').run(command.avatar, command.agentId).changes) {
           throw new CommandError(404, 'Agent not found')
         }
@@ -299,10 +355,21 @@ function parse(input: unknown): Command {
   const type = fields.type as Command['type']
   switch (type) {
     case 'send':
-      return { id: id('id'), type, threadId: id('threadId'), text: filled('text', 200_000), model: model() }
+      return { id: id('id'), type, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
+    case 'profile':
+      if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')
+      return { id: id('id'), type, agentId: id('agentId'), name: filled('name',60), role: filled('role',100),
+        avatar: filled('avatar',64), version: string('version',100), instructions: string('instructions',16000), skills: fields.skills }
     case 'promote':
+      if (fields.brief !== undefined || fields.sourceIds !== undefined) {
+        const ids = fields.sourceIds
+        if (!Array.isArray(ids) || ids.length > 32 || !ids.includes(id('sourceMessageId')) ||
+            ids.some(i => typeof i !== 'string') || new Set(ids).size !== ids.length) throw new CommandError(400, 'Invalid source messages')
+        return { id: id('id'), type, sourceMessageId: id('sourceMessageId'), title: filled('title',120).trim(),
+          brief: filled('brief',16000), sourceIds: ids }
+      }
       return { id: id('id'), type, sourceMessageId: id('sourceMessageId'), title: filled('title', 200).trim() }
     case 'cancel':
       return { id: id('id'), type, messageId: id('messageId') }

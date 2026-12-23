@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -211,4 +213,21 @@ test('invalid commands change nothing', t => {
   ]
   for (const [status, command] of invalid) assert.throws(() => c.store.execute(command), { status })
   assert.deepEqual(c.store.snapshot(), before)
+})
+
+test('a v1 upgrade retains drafts and leaves a restorable v1 snapshot', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'glyph-upgrade-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const path = join(directory, 'glyph.sqlite')
+  const original = new DatabaseSync(path)
+  original.exec(readFileSync(new URL('./migrations/001.sql', import.meta.url), 'utf8'))
+  original.exec("PRAGMA user_version=1; INSERT INTO drafts VALUES('dm-doug','Unsaved plan')")
+  original.close()
+  const store = new Store(path, new FakeProvider(':memory:'))
+  assert.equal(store.snapshot().drafts['dm-doug'], 'Unsaved plan')
+  store.close()
+  const backup = new DatabaseSync(join(directory, readdirSync(directory).find(file => file.endsWith('.backup'))!))
+  assert.equal(backup.prepare('PRAGMA user_version').get()?.user_version, 1)
+  assert.equal(backup.prepare('SELECT text FROM drafts').get()?.text, 'Unsaved plan')
+  backup.close()
 })

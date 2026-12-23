@@ -1,0 +1,221 @@
+import { spawn } from 'node:child_process'
+import { accessSync, constants, existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+export type CliProvider = 'codex' | 'claude' | 'google'
+export type AccountState = 'connected' | 'missing' | 'signed-out' | 'unsupported'
+export type ChatResult = { text: string; model?: string; inputTokens?: number; outputTokens?: number }
+
+const STATUS_MS = 15_000
+const CHAT_MS = 10 * 60_000
+const KILL_MS = 2_000
+const MAX_OUTPUT = 16 * 1024 * 1024
+
+const commands = { codex: 'codex', claude: 'claude', google: 'agy' }
+
+// The status check and the turn must read the same store: the turn ignores the user's config, the check cannot.
+const codexStore = ['-c', 'cli_auth_credentials_store="file"']
+// Codex has no single "no tools" switch. An unknown name makes a future CLI exit instead of running with more.
+const codexOff = [
+  'shell_tool', 'shell_snapshot', 'code_mode_host', 'view_image', 'image_generation', 'sleep_tool', 'goals', 'multi_agent',
+  'apps', 'plugins', 'remote_plugin', 'tool_suggest', 'skill_mcp_dependency_install', 'workspace_dependencies', 'hooks',
+  'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser', 'daemon_auto_start',
+]
+const chatArgs = {
+  google: [
+    '--input-format', 'stream-json', '--output-format', 'stream-json', '--no-server', '--sandbox',
+    '--mode', 'plan', '--disable-slash-commands', '--settings', JSON.stringify({ permissions: {
+      deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'command(*)', 'mcp(*)'],
+    } }),
+  ],
+  codex: [
+    'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+    '--sandbox', 'read-only', '--web-search', 'disabled', '--no-subagents', '--no-read-memories',
+    ...codexOff.flatMap(name => ['--disable', name]),
+    '-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false', ...codexStore, '-',
+  ],
+  // Not --bare: it ignores the subscription login and accepts only API keys.
+  claude: [
+    '--print', '--output-format', 'json', '--no-session-persistence', '--restricted', '--safe-mode', '--strict-mcp-config',
+    '--tools', '', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--no-chrome',
+  ],
+}
+
+export function executable(provider: CliProvider): string | undefined {
+  const home = homedir()
+  return [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/share/glyph-os/bin')]
+    .map(directory => join(directory, commands[provider]))
+    .find(path => {
+      try {
+        accessSync(path, constants.X_OK)
+        return true
+      } catch {
+        return false
+      }
+    })
+}
+
+// An allowlist, so API keys, tokens, base URLs and cloud provider switches never reach a CLI.
+function environment() {
+  const env: NodeJS.ProcessEnv = {
+    PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+    DISABLE_AUTOUPDATER: '1',
+  }
+  for (const name of ['HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL']) {
+    if (process.env[name]) env[name] = process.env[name]
+  }
+  return env
+}
+
+async function run(file: string, args: string[], timeout: number, caller?: AbortSignal, input = '') {
+  const expired = AbortSignal.timeout(timeout)
+  const signal = caller ? AbortSignal.any([caller, expired]) : expired
+  signal.throwIfAborted()
+  const cwd = await mkdtemp(join(tmpdir(), 'glyph-cli-'))
+  try {
+    return await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      // Its own process group, so stopping also reaches helpers the CLI started.
+      const child = spawn(file, args, { cwd, env: environment(), detached: true })
+      const output = { stdout: '', stderr: '' }
+      let failure: unknown
+      let force: NodeJS.Timeout | undefined
+      const kill = (name: NodeJS.Signals) => {
+        try {
+          if (child.pid) process.kill(-child.pid, name)
+        } catch {
+          // The group has already exited.
+        }
+      }
+      const stop = (reason: unknown) => {
+        if (force) return
+        failure = reason
+        kill('SIGTERM')
+        force = setTimeout(() => {
+          kill('SIGKILL')
+          child.stdout.destroy()
+          child.stderr.destroy()
+        }, KILL_MS)
+      }
+      const abort = () => stop(signal.reason)
+      for (const name of ['stdout', 'stderr'] as const) {
+        child[name].setEncoding('utf8').on('data', (chunk: string) => {
+          output[name] += chunk
+          if (output[name].length > MAX_OUTPUT) stop(new Error('The CLI returned too much output'))
+        })
+      }
+      child.on('error', error => { failure ??= error })
+      child.on('close', code => {
+        clearTimeout(force)
+        signal.removeEventListener('abort', abort)
+        kill('SIGKILL')
+        if (failure) reject(failure)
+        else resolve({ code, ...output })
+      })
+      signal.addEventListener('abort', abort, { once: true })
+      // Aborted while the directory was being created: the listener would never fire.
+      if (signal.aborted) abort()
+      child.stdin.on('error', () => {}) // The CLI may exit before reading its input.
+      child.stdin.end(input)
+    })
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}
+
+async function account(provider: CliProvider, file: string | undefined, signal?: AbortSignal): Promise<AccountState> {
+  if (!file) return 'missing'
+  if (provider === 'google') {
+    const { code } = await run(file, ['login', '--status'], STATUS_MS, signal)
+    if (code === 1) return 'signed-out'
+    if (code !== 0 || existsSync(join(homedir(), '.gemini/config/hooks.json'))) return 'unsupported'
+    // Google documents that usage is unavailable in API-key mode. It doesn't identify the plan.
+    const quota = await run(file, ['usage', '--json'], STATUS_MS, signal)
+    const report = parse(quota.stdout)
+    return quota.code === 0 && report && typeof report === 'object' && !report.error && Object.keys(report).length
+      ? 'connected' : 'unsupported'
+  }
+  if (provider === 'codex') {
+    const { code, stdout, stderr } = await run(file, ['login', 'status', ...codexStore], STATUS_MS, signal)
+    const status = `${stdout}\n${stderr}`
+    if (code === 0 && /^Logged in using ChatGPT\s*$/m.test(status)) return 'connected'
+    return /^Not logged in\s*$/m.test(status) ? 'signed-out' : 'unsupported'
+  }
+  const { code, stdout } = await run(file, ['auth', 'status', '--json'], STATUS_MS, signal)
+  const status = parse(stdout)
+  if (status?.loggedIn === false) return 'signed-out'
+  return code === 0 && status?.loggedIn === true && status.authMethod === 'claude.ai'
+    && status.apiProvider === 'firstParty' && status.subscriptionType ? 'connected' : 'unsupported'
+}
+
+export async function checkAccount(provider: CliProvider): Promise<AccountState> {
+  return account(provider, executable(provider))
+}
+
+export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal): Promise<ChatResult> {
+  signal.throwIfAborted()
+  const file = executable(provider)
+  const state = await account(provider, file, signal)
+  if (!file || state !== 'connected') {
+    throw new Error(`${provider} subscription is not available: ${state}`)
+  }
+  if (provider === 'google') {
+    const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
+    const { code, stdout } = await run(file, chatArgs.google, CHAT_MS, signal, input)
+    const events = stdout.trim().split('\n').map(parse)
+    const result = events.findLast(event => event?.event === 'result')?.result
+    if (code !== 0 || result?.status !== 'SUCCESS' || typeof result.response !== 'string' || !result.response.trim()) {
+      throw new Error('Google did not complete the reply')
+    }
+    return { text: result.response, inputTokens: count(result.usage?.input_tokens), outputTokens: count(result.usage?.output_tokens) }
+  }
+  const { code, stdout } = await run(file, chatArgs[provider], CHAT_MS, signal, prompt)
+  return provider === 'codex' ? codexResult(code, stdout) : claudeResult(code, stdout)
+}
+
+function codexResult(code: number | null, stdout: string): ChatResult {
+  const events = stdout.split('\n').filter(line => line.trim()).map(parse)
+  const failed = events.find(event => event?.type === 'turn.failed')
+  if (failed) throw failure('Codex', failed.error?.message)
+  const items = events.filter(event => event?.item).map(event => event.item)
+  const tool = items.find(item => !['agent_message', 'reasoning', 'todo_list', 'error'].includes(item.type))
+  if (tool) throw new Error(`Codex used a tool in a chat-only turn: ${tool.type}`)
+  const text = items.findLast(item => item.type === 'agent_message')?.text
+  const done = events.findLast(event => event?.type === 'turn.completed')
+  if (code !== 0 || !done || typeof text !== 'string') {
+    throw failure('Codex', events.findLast(event => event?.type === 'error')?.message)
+  }
+  return { text, inputTokens: count(done.usage?.input_tokens), outputTokens: count(done.usage?.output_tokens) }
+}
+
+function claudeResult(code: number | null, stdout: string): ChatResult {
+  const result = parse(stdout)
+  // A failed sign-in or usage limit still has subtype "success".
+  if (code !== 0 || result?.type !== 'result' || result.is_error !== false || typeof result.result !== 'string') {
+    throw failure('Claude', result?.result)
+  }
+  const { usage } = result
+  const models = Object.keys(result.modelUsage ?? {})
+  const input = count(usage?.input_tokens)
+  return {
+    text: result.result,
+    model: models.length === 1 ? models[0] : undefined,
+    // Claude reports cached input separately. Codex already includes it.
+    inputTokens: input === undefined ? undefined
+      : input + (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0),
+    outputTokens: count(usage?.output_tokens),
+  }
+}
+
+function parse(text: string): any {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+const count = (value: unknown) => typeof value === 'number' ? value : undefined
+const failure = (name: string, detail: unknown) =>
+  new Error(typeof detail === 'string' && detail ? `${name}: ${detail.slice(0, 500)}` : `${name} did not complete the reply`)

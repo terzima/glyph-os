@@ -1,6 +1,6 @@
 # Testing plan and protected journeys
 
-**Coverage register.** The local prototype exercises parts of J01 and J02 through host tests and one two-client journey. J03–J08 are planned. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
+**Coverage register.** The local prototype exercises parts of J01 and J02 through host tests and a two-client journey and a CLI handoff journey. J03–J08 are planned. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
 
 | ID | User promise and stimulus | Required evidence |
 | --- | --- | --- |

@@ -1,23 +1,39 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 
-async function startHost(t) {
-  const data = await mkdtemp(join(tmpdir(), 'glyph-journey-'))
+async function startHost(t, accounts = false) {
+  const home = await mkdtemp(join(tmpdir(), 'glyph-journey-'))
+  const data = accounts ? join(home, 'Library/Application Support/local.glyph.os') : home
+  if (accounts) {
+    const bin = join(home, '.local/bin')
+    await mkdir(bin, { recursive: true })
+    for (const name of ['claude','agy','codex']) {
+      await writeFile(join(bin, name), `#!${process.execPath}
+const fs = require('node:fs')
+if (process.argv[2] === 'login') console.log('Logged in using ChatGPT')
+else if (process.argv[2] === 'exec') {
+  fs.writeFileSync(process.env.HOME + '/prompt', fs.readFileSync(0))
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Synthetic CLI reply'}}))
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:42,output_tokens:6}}))
+} else process.exit(1)
+`, { mode: 0o700 })
+    }
+  }
   const child = spawn(process.execPath, ['host/main.ts', data, resolve('dist/web')], {
-    stdio: ['ignore', 'pipe', 'inherit']
+    env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit']
   })
   const closed = once(child, 'close')
   t.after(async () => {
     child.kill('SIGTERM')
     await closed
-    await rm(data, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
   })
   const lines = createInterface({ input: child.stdout })
   const [url] = await Promise.race([
@@ -32,7 +48,7 @@ async function startHost(t) {
     return response.json()
   }
   assert.equal((await fetch(origin + '/api/state')).ok, false)
-  return { url, state }
+  return { url, state, home }
 }
 
 async function openClient(browser, url, viewport) {
@@ -77,12 +93,15 @@ test('J01 / J02: one project across two clients after a lost reply', {timeout: 4
   assert.equal(await composer.inputValue(), text, 'IME confirmation must not send')
   await ui('send').click()
   const bubble = desktop.locator('[data-testid^="message-"]').filter({hasText: text}).first()
-  const promote = bubble.locator('[data-testid^="promote-"]')
+  await bubble.waitFor()
+  assert.equal(await bubble.locator('[data-testid^="promote-"]').count(), 0)
+  const promote = ui('start-project')
   await promote.click()
   await ui('promote-decline').click()
   assert.equal((await state()).threads.filter(t => t.kind === 'project').length, 0)
   const ids = await loseFirstPromotionReply(desktop)
   await promote.click()
+  assert.equal(await ui('project-brief').inputValue(), text)
   await ui('project-title').fill('Launch')
   await ui('promote-accept').click()
   const link = phone.locator('[data-testid^="project-"]').first()
@@ -106,4 +125,39 @@ test('J01 / J02: one project across two clients after a lost reply', {timeout: 4
   await desktop.reload()
   await ui('project-' + projects[0].id).click()
   assert.equal(await composer.inputValue(), 'Draft for the team')
+})
+
+test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 }, async t => {
+  const { url, home, state } = await startHost(t, true)
+  const browser = await chromium.launch({ channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await openClient(browser, url, { width: 1280, height: 800 })
+  const ui = id => page.getByTestId(id)
+  await ui('agent-doug').click()
+  await ui('header-avatar').click()
+  await ui('agent-tab-instructions').click()
+  await ui('agent-instructions').fill('Write in plain English.')
+  await ui('agent-save').click()
+  await ui('agent-sheet').waitFor({ state: 'hidden' })
+  assert.equal(await readFile(join(home, 'Glyph OS/Agents/doug/AGENTS.md'), 'utf8'), 'Write in plain English.')
+  await ui('composer').fill('Private demo')
+  await ui('send').click()
+  await ui('start-project').click()
+  await ui('project-brief').fill('Only the selected campaign')
+  await ui('promote-accept').click()
+  await ui('promote-sheet').waitFor({ state: 'hidden' })
+  await ui('model-picker').click()
+  await ui('choose-codex').click()
+  await ui('composer').fill('Give me a headline')
+  await ui('send').click()
+  const preview = await ui('review-send').innerText()
+  assert.match(preview, /Only the selected campaign/)
+  assert.match(preview, /Write in plain English/)
+  assert.doesNotMatch(preview, /Private demo/)
+  await assert.rejects(readFile(join(home, 'prompt')), { code: 'ENOENT' })
+  await ui('send-live').click()
+  await page.getByText('Synthetic CLI reply', { exact: true }).first().waitFor()
+  const prompt = await readFile(join(home, 'prompt'), 'utf8')
+  assert.ok(preview.includes(prompt))
+  assert.equal((await state()).messages.find(m => m.text === 'Synthetic CLI reply').result.inputTokens, 42)
 })

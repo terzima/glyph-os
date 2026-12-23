@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Model } from '../contracts/index.ts'
+import type { Model, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
+  prompt?: string
   model: Model
   agent: { name: string; role: string } | null
   messages: { role: 'user' | 'assistant'; text: string }[]
@@ -9,7 +10,8 @@ export type RunInput = {
 // 'created' means the session exists but there is no evidence the prompt was received.
 export type Evidence =
   | { state: 'created'; closed: boolean }
-  | { state: 'running' | 'completed'; text: string }
+  | { state: 'running' | 'completed'; text: string; result?: TurnResult }
+  | { state: 'failed'; error: string }
 
 export interface Provider {
   // May throw after acceptance. The caller must then reconcile through lookup, never launch again.

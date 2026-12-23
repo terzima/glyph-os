@@ -1,0 +1,314 @@
+import { useRef, useState, type ReactNode } from 'react'
+import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
+import type { Agent, AgentSkill, Command } from '../contracts'
+import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
+
+const NAME_MAX = 60
+const ROLE_MAX = 100
+const INSTRUCTIONS_MAX = 16_000
+const SKILL_MAX = 8_000
+const SKILLS_MAX = 12
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const EMOJI = ['🧭', '🦉', '🎬', '📊', '📣', '🎨', '🐻', '🦊', '🐙', '🐝', '🌿', '🌻', '☕', '⚡', '🚀', '🛠️', '📚', '🔭', '🎧', '🍋', '🪴', '🌊', '⭐', '🤖']
+const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menlo', default: 'monospace' })
+const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['skills', 'Skills'], ['automations', 'Automations']] as const
+type Section = (typeof SECTIONS)[number][0]
+
+type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
+type Form = Omit<ProfileAction, 'type' | 'agentId'>
+
+const formOf = (agent: Agent): Form => ({
+  version: agent.profile?.version ?? '', name: agent.name, role: agent.role, avatar: agent.avatar,
+  instructions: agent.profile?.instructions ?? '', skills: agent.profile?.skills ?? [],
+})
+const same = (a: Form, b: Form) => JSON.stringify(a) === JSON.stringify(b)
+const count = (value: number, noun: string) => `${value.toLocaleString('en-US')} ${noun}${value === 1 ? '' : 's'}`
+const terminalPath = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`)
+
+/** Moves edits onto newer files. Anything this person did not touch follows the newer files. */
+function rebase(form: Form, base: Form, latest: Form): Form {
+  const edited = (skill: AgentSkill) => base.skills.find(({ id }) => id === skill.id)?.text !== skill.text
+  const mine = form.skills.filter(edited)
+  const pick = (key: 'name' | 'role' | 'avatar' | 'instructions') => (form[key] === base[key] ? latest[key] : form[key])
+  return {
+    version: latest.version, name: pick('name'), role: pick('role'), avatar: pick('avatar'), instructions: pick('instructions'),
+    skills: [
+      ...latest.skills.map((skill) => mine.find(({ id }) => id === skill.id) ?? skill),
+      ...mine.filter((skill) => !latest.skills.some(({ id }) => id === skill.id)),
+    ],
+  }
+}
+
+function problemIn(form: Form) {
+  if (!form.name.trim()) return 'Add a name to save.'
+  if (!form.role.trim()) return 'Add a role to save.'
+  if (!form.avatar.trim()) return 'Choose an avatar to save.'
+  if (form.instructions.length > INSTRUCTIONS_MAX) return 'Shorten the instructions to save.'
+  if (form.skills.length > SKILLS_MAX) return `Keep to ${SKILLS_MAX} skills to save.`
+  const long = form.skills.find(({ text }) => text.length > SKILL_MAX)
+  if (long) return `Shorten ${long.id} to save.`
+  const empty = form.skills.find(({ text }) => !text.trim())
+  return empty ? `Add text to ${empty.id} to save.` : ''
+}
+
+export function AgentSheet({ agent, index, narrow, onClose, onSave }: {
+  agent: Agent; index: number; narrow: boolean; onClose(): void; onSave(action: ProfileAction): Promise<unknown>
+}) {
+  const colors = useColors()
+  const latest = formOf(agent)
+  const latestRef = useRef(latest)
+  latestRef.current = latest
+  // base is what these edits started from. Its version is what gets saved, so the host can refuse a stale write.
+  const [{ base, form }, setEdit] = useState({ base: latest, form: latest })
+  const [section, setSection] = useState<Section>('profile')
+  const [skillId, setSkillId] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+
+  const dirty = !same(form, base)
+  const moved = !same(latest, base)
+  if (moved && !dirty) setEdit({ base: latest, form: latest })
+
+  const change = (patch: Partial<Form>) => {
+    setEdit((now) => ({ ...now, form: { ...now.form, ...patch } }))
+    setError('')
+    setSaved(false)
+    setLeaving(false)
+  }
+  const settle = (next: { base: Form; form: Form }) => {
+    setEdit(next)
+    setError('')
+    setLeaving(false)
+  }
+  const save = async () => {
+    setBusy(true)
+    setError('')
+    setLeaving(false)
+    try {
+      await onSave({ type: 'profile', agentId: agent.id, ...form, name: form.name.trim(), role: form.role.trim(), avatar: form.avatar.trim() })
+      settle({ base: latestRef.current, form: latestRef.current })
+      setSaved(true)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'That did not save.')
+    }
+    setBusy(false)
+  }
+  const close = () => (dirty || busy ? setLeaving(true) : onClose())
+
+  const unreadable = agent.profile ? agent.profile.error : 'This agent’s files are not available, so changes cannot be saved.'
+  const conflict = moved && dirty && !busy && !unreadable
+  const problem = problemIn(form)
+  const skill = section === 'skills' ? form.skills.find(({ id }) => id === skillId) : undefined
+  const isNew = (id: string) => !base.skills.some((existing) => existing.id === id)
+
+  const header = (
+    <View>
+      <View role="tablist" aria-label="Agent settings" style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12, borderBottomWidth: 1, borderColor: colors.line }}>
+        {SECTIONS.map(([id, label]) => (
+          <Pressable key={id} role="tab" aria-selected={id === section} aria-label={label} testID={`agent-tab-${id}`}
+            onPress={() => { setSection(id); setSkillId(null) }}
+            style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, borderBottomWidth: 2, borderColor: id === section ? colors.accent : 'transparent', outlineColor: colors.accent }}>
+            <Txt size={13.5} weight={id === section ? '600' : '400'} tone={id === section ? 'ink' : 'muted'}>{label}</Txt>
+          </Pressable>
+        ))}
+      </View>
+      {unreadable ? <Banner testID="agent-profile-error">{unreadable}</Banner> : null}
+      {conflict ? (
+        <Banner testID="agent-conflict" actions={<>
+          <Button kind="soft" label="Keep my edits" testID="agent-conflict-keep" onPress={() => settle({ base: latest, form: rebase(form, base, latest) })} />
+          <Button label="Discard and load latest" testID="agent-conflict-reload" onPress={() => settle({ base: latest, form: latest })} />
+        </>}>
+          This agent changed somewhere else. Keeping your edits replaces only the parts you changed here.
+        </Banner>
+      ) : null}
+      {error && !conflict ? <Banner testID="agent-error">{`${error.replace(/[.\s]*$/, '.')} Your edits are still here.`}</Banner> : null}
+    </View>
+  )
+
+  const footer = (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 22, paddingVertical: 12, borderTopWidth: 1, borderColor: colors.line }}>
+      {leaving ? <>
+        <Txt role="alert" testID="agent-leave" size={13} style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180 }}>
+          {busy ? 'Still saving. If you close now, you won’t see whether it worked.' : 'Close without saving your edits?'}
+        </Txt>
+        <Button label={busy ? 'Close anyway' : 'Discard'} testID="agent-discard" onPress={onClose} />
+        <Button kind="primary" label={busy ? 'Wait' : 'Keep editing'} testID="agent-keep-editing" onPress={() => setLeaving(false)} />
+      </> : <>
+        <Txt role="status" testID="agent-status" size={13} tone="muted" style={{ flex: 1 }}>
+          {busy ? '' : dirty ? problem || 'Unsaved changes' : saved ? 'Saved' : ''}
+        </Txt>
+        <Button kind="primary" label={busy ? 'Saving…' : 'Save'} testID="agent-save" disabled={busy || !dirty || conflict || Boolean(problem || unreadable)} onPress={() => void save()} />
+      </>}
+    </View>
+  )
+
+  return (
+    <Sheet tall title={agent.name} testID="agent-sheet" narrow={narrow} onClose={close} page={`${section}/${skill?.id ?? ''}`} header={header} footer={footer}>
+      {section === 'profile' ? <ProfileSection form={form} saved={agent.avatar} index={index} busy={busy} folder={agent.profile?.folder} onChange={change} /> : null}
+
+      {section === 'instructions' ? (
+        <Editor label="AGENTS.md" detail="What this agent should know and how it should work." testID="agent-instructions" max={INSTRUCTIONS_MAX}
+          narrow={narrow} editable={!busy} value={form.instructions} onChangeText={(instructions) => change({ instructions })} />
+      ) : null}
+
+      {section === 'skills' && !skill ? (
+        <SkillList skills={form.skills} busy={busy} onOpen={setSkillId}
+          note={(item) => (isNew(item.id) ? 'New' : base.skills.find(({ id }) => id === item.id)?.text !== item.text ? 'Edited' : '')}
+          onAdd={(id) => {
+            change({ skills: [...form.skills, { id, text: `---\nname: ${id}\ndescription: Say when this skill should be used.\n---\n\n` }] })
+            setSkillId(id)
+          }} />
+      ) : null}
+      {skill ? <>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginLeft: -13 }}>
+          <Button label="All skills" icon="back" tone="muted" testID="skill-back" onPress={() => setSkillId(null)} />
+          {isNew(skill.id) ? (
+            <Button label="Remove draft" tone="muted" testID="skill-remove-draft" disabled={busy} onPress={() => { change({ skills: form.skills.filter(({ id }) => id !== skill.id) }); setSkillId(null) }} />
+          ) : null}
+        </View>
+        <Editor label={`${skill.id}/SKILL.md`} testID="skill-text" max={SKILL_MAX} narrow={narrow} autoFocus={!narrow} editable={!busy} value={skill.text}
+          onChangeText={(text) => change({ skills: form.skills.map((item) => (item.id === skill.id ? { ...item, text } : item)) })} />
+      </> : null}
+
+      {section === 'automations' ? <Automations files={agent.profile?.automations ?? []} /> : null}
+    </Sheet>
+  )
+}
+
+function ProfileSection({ form, saved, index, busy, folder, onChange }: {
+  form: Form; saved: string; index: number; busy: boolean; folder?: string; onChange(patch: Partial<Form>): void
+}) {
+  const colors = useColors()
+  const [picking, setPicking] = useState(false)
+  const options = EMOJI.includes(saved) ? EMOJI : [saved, ...EMOJI]
+  return <>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingTop: 6 }}>
+      <Avatar emoji={form.avatar.trim() || saved} index={index} size={64} />
+      <Button kind="soft" label={picking ? 'Hide avatars' : 'Change avatar'} testID="agent-avatar" onPress={() => setPicking(!picking)} />
+    </View>
+    {picking ? <>
+      <View role="radiogroup" aria-label="Avatar" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+        {options.map((option) => {
+          const selected = option === form.avatar
+          return (
+            <Pressable key={option} role="radio" aria-checked={selected} aria-label={`Use ${option}`} testID={`emoji-${option}`} disabled={busy} onPress={() => onChange({ avatar: option })}
+              style={{ width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: selected ? colors.soft : 'transparent', borderWidth: 1, borderColor: selected ? colors.accent : 'transparent', outlineColor: colors.accent }}>
+              <Txt size={23}>{option}</Txt>
+            </Pressable>
+          )
+        })}
+      </View>
+      <Labeled label="Or use any emoji">
+        <Field aria-label="Any emoji" testID="emoji-input" value={form.avatar} maxLength={16} selectTextOnFocus editable={!busy} onChangeText={(avatar) => onChange({ avatar })} />
+      </Labeled>
+    </> : null}
+    <Labeled label="Name">
+      <Field aria-label="Name" testID="agent-name" value={form.name} maxLength={NAME_MAX} editable={!busy} onChangeText={(name) => onChange({ name })} />
+    </Labeled>
+    <Labeled label="Role">
+      <Field aria-label="Role" testID="agent-role" value={form.role} maxLength={ROLE_MAX} editable={!busy} onChangeText={(role) => onChange({ role })} />
+    </Labeled>
+    {folder ? (
+      <Labeled label="Folder">
+        <View style={{ paddingHorizontal: 13, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.soft }}>
+          <Txt selectable testID="agent-folder" size={12.5} style={{ fontFamily: MONO }}>{`cd ${terminalPath(folder)}`}</Txt>
+        </View>
+        <Txt size={12.5} tone="muted">Run this in a terminal on the computer hosting Glyph to work with the same files.</Txt>
+      </Labeled>
+    ) : null}
+  </>
+}
+
+function SkillList({ skills, note, busy, onOpen, onAdd }: {
+  skills: AgentSkill[]; note(skill: AgentSkill): string; busy: boolean; onOpen(id: string): void; onAdd(id: string): void
+}) {
+  const colors = useColors()
+  const [name, setName] = useState('')
+  const taken = skills.some(({ id }) => id === name)
+  const full = skills.length >= SKILLS_MAX
+  const ready = SLUG.test(name) && !taken && !full && !busy
+  const add = () => { if (ready) onAdd(name) }
+  return <>
+    {skills.length ? (
+      <View style={{ marginHorizontal: -13 }}>
+        {skills.map((skill) => (
+          <Button key={skill.id} label={`Edit ${skill.id}`} testID={`skill-${skill.id}`} onPress={() => onOpen(skill.id)} style={{ minHeight: 48, justifyContent: 'flex-start' }}>
+            <Txt weight="500" numberOfLines={1} style={{ flex: 1 }}>{skill.id}</Txt>
+            <Txt size={12.5} tone="muted">{note(skill)}</Txt>
+            <Icon name="forward" color={colors.muted} size={14} />
+          </Button>
+        ))}
+      </View>
+    ) : <Txt tone="muted">No skills yet. A skill is a SKILL.md file this agent can carry to other tools.</Txt>}
+    {full ? <Txt size={13} tone="muted">{`This agent has the maximum of ${SKILLS_MAX} skills.`}</Txt> : (
+      <Labeled label="Add a skill">
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <Field aria-label="New skill name" testID="skill-name" placeholder="weekly-review" value={name} maxLength={64} autoCapitalize="none" autoCorrect={false} editable={!busy}
+              onChangeText={(text) => setName(text.toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, ''))} onSubmitEditing={add} />
+          </View>
+          <Button kind="soft" label="Add" icon="plus" testID="skill-add" disabled={!ready} onPress={add} style={{ minHeight: 46 }} />
+        </View>
+        <Txt size={12.5} tone="muted">
+          {taken ? 'This agent already has a skill with that name.' : 'Lowercase letters, digits and single hyphens between words. The name can’t be changed after saving.'}
+        </Txt>
+      </Labeled>
+    )}
+  </>
+}
+
+function Automations({ files }: { files: string[] }) {
+  const colors = useColors()
+  return <>
+    <Txt size={13} tone="muted">Glyph lists these files but does not schedule or run them.</Txt>
+    {files.length ? (
+      <View testID="agent-automations" role="list" style={{ paddingHorizontal: 13, borderRadius: 12, backgroundColor: colors.soft }}>
+        {files.map((file) => <Txt key={file} role="listitem" selectable size={13} style={{ fontFamily: MONO, paddingVertical: 9 }}>{file}</Txt>)}
+      </View>
+    ) : <Txt testID="agent-automations">No automation files in this agent’s folder.</Txt>}
+  </>
+}
+
+function Banner({ testID, actions, children }: { testID: string; actions?: ReactNode; children: string }) {
+  const colors = useColors()
+  return (
+    <View style={{ paddingHorizontal: 22, paddingVertical: 10, gap: 8, backgroundColor: colors.soft }}>
+      <Txt role="alert" testID={testID} size={13}>{children}</Txt>
+      {actions ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{actions}</View> : null}
+    </View>
+  )
+}
+
+function Labeled({ label, children }: { label: string; children: ReactNode }) {
+  return <View style={{ gap: 6 }}><Txt size={12.5} weight="600" tone="muted">{label}</Txt>{children}</View>
+}
+
+function Field({ style, onFocus, onBlur, ...props }: TextInputProps) {
+  const colors = useColors()
+  const [focused, setFocused] = useState(false)
+  // The border shows focus, so the browser outline and its system accent color are off.
+  const web: object = { outlineStyle: 'none', caretColor: colors.accent }
+  return (
+    <TextInput {...props} selectionColor={colors.accent} placeholderTextColor={colors.muted}
+      onFocus={(event) => { setFocused(true); onFocus?.(event) }} onBlur={(event) => { setFocused(false); onBlur?.(event) }}
+      style={[{ color: colors.ink, fontSize: 16, minHeight: 46, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: focused ? colors.accent : colors.line, backgroundColor: colors.base }, Platform.OS === 'web' ? web : null, style]} />
+  )
+}
+
+/** Counts instead of capping, so a long paste is never cut off silently. */
+function Editor({ label, detail, max, narrow, value, ...props }: TextInputProps & { label: string; detail?: string; max: number; narrow: boolean; value: string }) {
+  const over = value.length - max
+  return (
+    <View style={{ flex: 1, gap: 6 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12 }}>
+        <Txt size={12.5} weight="600" style={{ fontFamily: MONO }}>{label}</Txt>
+        <Txt size={12.5} tone={over > 0 ? 'accent' : 'muted'}>{over > 0 ? `${count(over, 'character')} over` : `${value.length.toLocaleString('en-US')} / ${max.toLocaleString('en-US')}`}</Txt>
+      </View>
+      {detail ? <Txt size={12.5} tone="muted">{detail}</Txt> : null}
+      <Field {...props} aria-label={label} value={value} multiline autoCapitalize="none" autoCorrect={false} spellCheck={false}
+        style={{ flex: 1, minHeight: 220, paddingVertical: 12, fontFamily: MONO, fontSize: narrow ? 16 : 13.5, lineHeight: narrow ? 24 : 21, textAlignVertical: 'top' }} />
+    </View>
+  )
+}

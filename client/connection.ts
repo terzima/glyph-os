@@ -1,4 +1,4 @@
-import type { Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -15,7 +15,7 @@ export type Entry = {
   command: Command
   createdAt: number
   /** First message of a new chat, sent once the chat exists. Its ID is fixed up front so a replay cannot send twice. */
-  followUp?: { id: string; text: string }
+  followUp?: { confirmedPrompt?: string; id: string; text: string }
   /** User messages already in the thread when this was sent. Lets a landed message be recognised before its receipt. */
   seen?: number
   receipt?: Receipt
@@ -63,7 +63,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 // Commands in one lane are delivered in order. A stuck lane never blocks another.
 const laneOf = (command: Command) =>
   command.type === 'send' || command.type === 'draft' ? command.threadId
-  : command.type === 'avatar' ? command.agentId
+  : command.type === 'avatar' || command.type === 'profile' ? command.agentId
   : command.id
 
 export class GlyphClient {
@@ -135,19 +135,19 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model) {
+  send(threadId: string, model: Model, confirmedPrompt?: string) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model }, { seen })
+    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt }, { seen })
     this.releaseDraft(threadId)
   }
 
-  startChat(model: Model): Promise<Receipt> | null {
+  startChat(model: Model, confirmedPrompt?: string): Promise<Receipt> | null {
     const text = draftText(this.state, NEW_CHAT).trim()
     if (!text) return null
-    const id = this.enqueue({ type: 'create', title: titleFrom(text), model }, { followUp: { id: this.newId(), text } })
+    const id = this.enqueue({ type: 'create', title: titleFrom(text), model }, { followUp: { id: this.newId(), text, confirmedPrompt } })
     this.releaseDraft(NEW_CHAT)
     return this.track(id)
   }
@@ -239,7 +239,7 @@ export class GlyphClient {
     this.update({ outbox: this.state.outbox.map((e) => (e.command.id === id ? { ...e, receipt } : e)) })
     if (entry.command.type === 'create' && entry.followUp && receipt.threadId) {
       const { text, id: sendId } = entry.followUp
-      this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model }, { seen: 0 }, sendId)
+      this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
     }
     this.store.remove(OUTBOX + id)
   }
@@ -270,7 +270,12 @@ export class GlyphClient {
         this.store.remove(DRAFT + command.threadId)
       }
     }
-    const unchanged = this.state.snapshot?.revision === snapshot.revision
+    const previous = this.state.snapshot
+    const unchanged = previous?.revision === snapshot.revision && snapshot.agents.every((a, i) => {
+      const old = previous.agents[i]?.profile
+      return a.profile?.version === old?.version && a.profile?.error === old?.error &&
+        JSON.stringify(a.profile?.automations) === JSON.stringify(old?.automations)
+    })
     if (done.size || !unchanged || this.state.status !== 'live') {
       this.update({
         status: 'live',
@@ -316,9 +321,17 @@ export class GlyphClient {
     this.update({ drafts })
   }
 
+  accounts() {
+    return this.request('/api/accounts') as Promise<Accounts>
+  }
+
+  login(provider: ProviderId) {
+    return this.request('/api/login', { method: 'POST', body: JSON.stringify(provider) })
+  }
+
   private async request(path: string, init: { method?: string; body?: string } = {}): Promise<unknown> {
     const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT)
+    const timer = setTimeout(() => abort.abort(), path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT)
     try {
       const response = await fetch(this.host.baseUrl + path, {
         ...init,

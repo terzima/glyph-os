@@ -1,3 +1,6 @@
+import { accounts, startLogin } from './accounts.ts'
+import { personal } from './runtime.ts'
+import { providers, type ProviderId } from '../contracts/index.ts'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
@@ -85,12 +88,13 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   if (!timingSafeEqual(digest(request.headers.authorization ?? ''), expected)) {
     return json(response, 401, { error: 'Not authorized' })
   }
-  const method = { '/api/state': 'GET', '/api/command': 'POST' }[path]
+  const method = { '/api/accounts': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST' }[path]
   if (!method) return json(response, 404, { error: 'Not found' })
   if (request.method !== method) {
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
   }
+  if (path === '/api/accounts') return json(response, 200, await accounts(personal(dataDirectory)))
   if (method === 'GET') {
     const reply = await ask({ type: 'state' })
     return json(response, reply.status, reply.body)
@@ -110,6 +114,11 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     return json(response, 400, { error: 'Invalid JSON' })
+  }
+  if (path === '/api/login') {
+    const id = body as ProviderId
+    if (!personal(dataDirectory) || !providers.includes(id)) return json(response, 403, { error: 'Sign-in unavailable' })
+    return await startLogin(id) ? json(response, 200, {}) : json(response, 409, { error: 'Could not open the provider in Terminal.' })
   }
   const reply = await ask({ type: 'command', body })
   json(response, reply.status, reply.body)

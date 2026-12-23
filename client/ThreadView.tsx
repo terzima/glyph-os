@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
-import type { Agent, Message, Model } from '../contracts'
+import { providerFor, type Agent, type Message, type Model } from '../contracts'
 import { growingInput } from './platform'
 import { Button, Txt, useColors } from './ui'
 
@@ -21,28 +21,21 @@ type MessagesProps = {
   agent: Agent | undefined
   offline: boolean
   empty: ReactNode
-  /** Omitted where a message cannot become a project. */
-  onPromote?(message: Message): void
   projectFor(message: Message): string | undefined
   onOpenProject(threadId: string): void
   /** An unknown outcome holds up the thread until it resolves or the person gives up on it. */
   onCancel(message: Message): void
 }
 
-export function Messages({ messages, pending, agent, offline, empty, onPromote, projectFor, onOpenProject, onCancel }: MessagesProps) {
+export function Messages({ messages, pending, agent, offline, empty, projectFor, onOpenProject, onCancel }: MessagesProps) {
   const scroll = useRef<ScrollViewInstance>(null)
   const pinned = useRef(true)
-  const latest = messages.at(-1)
 
   const action = (message: Message) => {
     if (message.status === 'unknown') return <Button label="Stop waiting" tone="accent" testID={`cancel-${message.id}`} onPress={() => onCancel(message)} style={compact} />
     const project = projectFor(message)
     if (project) return <Button label="Open project" tone="accent" icon="forward" testID={`open-project-${message.id}`} onPress={() => onOpenProject(project)} style={compact} />
-    if (!onPromote || message.status !== 'completed' || !message.text) return null
-    // Every message can start a project. The newest one gets the prominent invitation.
-    return message.id === latest?.id
-      ? <Button label="Start a project" tone="accent" icon="forward" testID={`promote-${message.id}`} onPress={() => onPromote(message)} style={compact} />
-      : <Button label="Start a project from this message" testID={`promote-${message.id}`} onPress={() => onPromote(message)} style={compact}><Txt size={12} tone="muted">+ Project</Txt></Button>
+    return null
   }
 
   return (
@@ -58,10 +51,12 @@ export function Messages({ messages, pending, agent, offline, empty, onPromote, 
         {!messages.length && !pending.length ? empty : null}
         {messages.map((message) => {
           const mine = message.role === 'user'
-          const status = statusText[message.status]
-          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, 'simulated', status].filter(Boolean).join(' · ')
+          const result = message.result
+          const status = result?.error ?? statusText[message.status]
+          const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
+          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, providerFor(message.model) ? result?.model : 'simulated', usage, status].filter(Boolean).join(' · ')
           return (
-            <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? 'Simulated assistant'} text={message.text || (status ? '…' : '')}>
+            <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {action(message)}
             </Bubble>

@@ -2,7 +2,7 @@
 
 A personal workspace where people can message their agents, turn selected conversations into projects and review the work together. The measure of progress is how much attention a finished result requires from its owner, at a quality they accept.
 
-**Local prototype in development.** Agent replies are simulated. No account connections, paid requests or remote deployment. This repository is private. No distribution license has been selected.
+**Local prototype in development.** The Mac app starts in demo mode. Live chat uses your own local provider CLI after confirmation. No remote deployment. This repository is private. No distribution license has been selected.
 
 - [Product contract](PRODUCT.md) defines the experience and what can wait.
 - [Architecture](docs/architecture.md) maps ownership, dependencies, recovery and workspace compatibility.
@@ -15,11 +15,20 @@ A personal workspace where people can message their agents, turn selected conver
 
 Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/bin/node`, Xcode command line tools and stable Rust with Cargo. Run `npm ci --ignore-scripts`, then `npm run build:mac`. Open `dist/Glyph OS.app` or copy it into your Applications folder. The ad hoc signature is for local testing. Node must remain installed. The first build downloads locked dependencies.
 
-Send a message to Doug. Open **+ Project** on a message, review the selected context, then create a project. Close the tab and reopen the project in the sidebar. The plus button beside the company name starts an unnamed chat. Model choices change demo labels only. Try synthetic content only.
+1. Open a DM or use the plus button for a chat without an agent. Tap **Simulated** or the model under the composer. Pick a connected CLI or use **Sign in** and finish in Terminal and your browser. Return to **Connections** and refresh. Existing compatible sessions are detected. A missing CLI needs separate installation.
+2. Pick **Codex · ChatGPT**, **Claude Code** or **Google · Antigravity** to use the CLI’s default model. Review the prompt and choose **Send live**. Demo, other providers and other threads are excluded from automatic history. A selected project brief is always included. The CLI may add its own instructions. Only enter information you want that provider to handle.
+3. Click the agent avatar to edit the profile. Each agent lives in `~/Glyph OS/Agents/<id>/` with `agent.json`, `AGENTS.md` and `skills/<id>/SKILL.md`. Edit those files directly or copy the folder to another tool. For example, run `cd "$HOME/Glyph OS/Agents/doug" && codex` to use that directory’s instructions. Other tools may need a mapping for skills or metadata. Files in `automations/` are listed only. Back up the folders separately.
+4. Choose **Start project** in the conversation header. Select the messages you want, edit the brief, and accept. Creating a project sends nothing. Open the project and send a follow-up to work on the brief.
+
+### Personal account limits
+
+The app invokes [Codex](https://developers.openai.com/codex/auth), [Claude Code](https://code.claude.com/docs/en/headless) and optionally [Antigravity CLI](https://antigravity.google/docs/cli/headless/) on this Mac. Lookups check `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/share/glyph-os/bin`. Sign-in runs the provider’s own CLI. This affects other tools sharing that CLI login. Glyph stores no OAuth secrets. No API-key fallback is offered. Provider-side paid extras or overages can still apply.
+
+Google users should select a personal account. The [quota check](https://antigravity.google/docs/cli/commands/usage/) excludes API-key mode and cannot establish the exact plan. Global Google hooks block chat. Local CLI customizations, history and provider retention policies may apply. Use trusted installations. This build is for personal evaluation. Review [Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance) and other provider restrictions before distribution.
 
 Closing the window keeps the host running. Quit with Command-Q. Reopen from the Dock to restore a hidden window. Data is local to `~/Library/Application Support/local.glyph.os`. The saved port preserves browser drafts and settings. If it stays busy, quit the conflicting process and reopen. For a separate trial use `GLYPH_TEST_DATA` with a new absolute directory when invoking the executable directly. Avoid editing the same draft on multiple clients. The last saved edit wins.
 
-Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
+On the first v1 database upgrade Glyph saves a local `glyph.sqlite.v1-*.backup` in the data folder. It contains private conversations. Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
 
 ## Repository map
 

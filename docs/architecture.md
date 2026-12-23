@@ -4,7 +4,7 @@
 
 ## One product, explicit owners
 
-One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. Start with one process and a fake runtime. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. An independently managed always-on host is required before remote use. A Linux server does not require a Linux desktop app.
+One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. The local runtime routes demo labels to a fake provider and live labels to each provider’s CLI. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. An independently managed always-on host is required before remote use. A Linux server does not require a Linux desktop app.
 
 Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Persist pending commands on device before transmission. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
 
@@ -51,7 +51,9 @@ Keep business configuration, media, personal identities, installed skills and se
 
 ## Execution and recovery
 
-Snapshot agent, skills, brief, baseline, selected context, harness, account, auth mode and requested model. Record observed model separately. Show mismatches or unknowns. Never switch billing silently. An adapter reports capabilities including cancellation and resume. Provider session IDs stay scoped to their account. An agent's skills confer no execution rights.
+For the Mac trial, the host rebuilds the reviewed prompt and compares it verbatim at acceptance. A change requires review again. Include the agent’s current instructions and skill text, the project brief, up to 12 completed messages from this provider and thread within 24,000 characters, and the new request. Keep the approved prompt in memory for dispatch. A queued live request lost on restart is canceled. A launched request without evidence stays unknown until dismissed. Never relaunch it automatically. Token counts come from the CLI when available. Provider defaults and paid extra usage are outside the host’s control.
+
+Longer term, snapshot agent, skills, brief, baseline, selected context, harness, account, auth mode and requested model. Record observed model separately. Show mismatches or unknowns. Never switch billing silently. An adapter reports capabilities including cancellation and resume. Provider session IDs stay scoped to their account. An agent's skills confer no execution rights.
 
 Commit queued run and dispatch intent atomically. Use the same SQLite transaction for the outbox. No external call in a transaction. Deduplicate registration and launch by scoped command ID. A creation receipt confirms acceptance only. Record evidence of turn start and terminal outcome separately. A closed session without a verified outcome requires reconciliation. Fence late events by attempt. Distinguish queued, starting, running, succeeded, failed, canceled and reconciliation required. After a crash with uncertain launch, recover a receipt or show ambiguity. A missing lookup result, expired lease or dead worker alone cannot prove absence. Require a documented idempotency guarantee within its valid window or definitive absence with no delayed submission before retrying. Never blindly relaunch. Registering a file, completing execution and approving a revision are separate events.
 

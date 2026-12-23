@@ -1,0 +1,3 @@
+ALTER TABLE threads ADD COLUMN brief TEXT;
+ALTER TABLE threads ADD COLUMN sourceIds TEXT;
+ALTER TABLE messages ADD COLUMN result TEXT;

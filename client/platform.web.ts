@@ -80,6 +80,9 @@ export function onForeground(callback: () => void) {
 export function applyTheme(background: string, dark: boolean) {
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
   document.body.style.backgroundColor = background
+  const style = document.getElementById('glyph-focus') ?? document.head.appendChild(document.createElement('style'))
+  style.id = 'glyph-focus'
+  style.textContent = `::selection {background: rgba(94,161,255,.38)} :focus-visible {outline-color: ${dark ? '#ffda64' : '#0b47e5'}}`
 }
 
 /** Lets the text box grow with its content. The composer frame shows focus instead of an outline. */
