@@ -16,3 +16,6 @@ test-results/
 private/
 data/
 artifacts/
+.expo/
+desktop/target/
+desktop/gen/

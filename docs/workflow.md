@@ -36,7 +36,7 @@ Review the diff for leftovers before handoff. Report what was retired or why a t
 
 ## Enforcement
 
-Today the pre-commit hook runs the [foundation checks](../README.md#check-this-checkout). Keep local checks offline. Comments, scope and test value belong in review. With the first application code add one repository command for type checking, lint and affected deterministic tests. Enforce forbidden imports in both directions between host and UI and keep rendering libraries out of shared logic. Prove each boundary with a forbidden import on a disposable copy. Run affected integration journeys before merge. Add CI when there is a remote. Never depend on a hook alone.
+Today the pre-commit hook runs the [foundation checks](../README.md#check-this-checkout). Keep local checks offline. Comments, scope and test value belong in review. Run `npm run check` for the combined type, dependency and host checks. Enforce forbidden imports in both directions between host and UI and keep rendering libraries out of shared logic. Prove each boundary with a forbidden import on a disposable copy. Run affected integration journeys before merge. Add CI when there is a remote. Never depend on a hook alone.
 
 Before a new tool runs, inspect its bootstrap and install behavior. The Tauri iOS experiment invoked Homebrew even with target installation skipped. For disposable trials use an isolated environment without host package-manager access or skip the mutating step and record the gap.
 

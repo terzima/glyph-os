@@ -1,10 +1,10 @@
 # Current architecture direction
 
-**Proposed for F01.** The [board](board.md) controls scope. The [product contract](../PRODUCT.md) controls behavior. Use the [repository map](../README.md#where-code-will-live) for file placement. No application stack is installed.
+**F01 implementation target.** The [board](board.md) controls scope. The [product contract](../PRODUCT.md) controls behavior. Use the [repository map](../README.md#repository-map) for file placement.
 
 ## One product, explicit owners
 
-One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. Start with one process and a fake runtime. Add a separate process or database service only for a demonstrated need. Closing a client leaves accepted work running. A Linux server does not require a Linux desktop app.
+One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. Start with one process and a fake runtime. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. An independently managed always-on host is required before remote use. A Linux server does not require a Linux desktop app.
 
 Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Persist pending commands on device before transmission. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
 

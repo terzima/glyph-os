@@ -1,0 +1,33 @@
+{
+  "name": "glyph-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": "26.x"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "check": "node scripts/check.mjs && npm run lint && node --test host/*.test.ts",
+    "build:web": "CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 expo export --platform web --output-dir dist/web --clear",
+    "build:mac": "npm run build:web && bash desktop/build.sh",
+    "test:journey": "npm run build:web && node --test tests/journeys/*.mjs",
+    "lint": "tsc --noEmit && depcruise --config .dependency-cruiser.cjs host client contracts"
+  },
+  "dependencies": {
+    "expo": "58.1.5",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-web": "0.21.4"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "dependency-cruiser": "18.9.1",
+    "playwright-core": "1.66.1",
+    "typescript": "6.0.3"
+  }
+}
