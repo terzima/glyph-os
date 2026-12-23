@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -29,6 +29,12 @@ const mime: Record<string, string> = {
 const token = randomBytes(32).toString('base64url')
 const digest = (value: string) => createHash('sha256').update(value).digest()
 const expected = digest(`Bearer ${token}`)
+// WebKit scopes the pending outbox and settings to the origin. Rotate credentials, keep the port.
+const portPath = join(dataDirectory, 'loopback.port')
+const savedPort = existsSync(portPath) ? Number(readFileSync(portPath, 'utf8')) : 0
+if (savedPort && (!Number.isInteger(savedPort) || savedPort < 1024 || savedPort > 65535)) {
+  throw new Error('Invalid saved local port')
+}
 let origin = ''
 let stopping = false
 
@@ -42,7 +48,7 @@ function startWriter(first: boolean) {
   writer.on('message', (message: 'ready' | Reply) => {
     if (message === 'ready') {
       ready = true
-      if (first) server.listen(0, '127.0.0.1')
+      if (first) server.listen(savedPort || 0, '127.0.0.1')
       return
     }
     pending.get(message.seq)?.(message)
@@ -155,7 +161,9 @@ const server = createServer(async (request, response) => {
   }
 })
 server.on('listening', () => {
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const { port } = server.address() as AddressInfo
+  if (!savedPort) writeFileSync(portPath, String(port))
+  origin = `http://127.0.0.1:${port}`
   console.log(`${origin}/#token=${token}`)
 })
 

@@ -96,7 +96,11 @@ test('J02: a dropped response, no client and a killed host still give one finish
 
   host.child.kill('SIGKILL')
   await once(host.child, 'exit')
+  const previous = host
   host = await start()
+  assert.equal(host.origin, previous.origin)
+  assert.notEqual(host.headers.Authorization, previous.headers.Authorization)
+  assert.equal((await fetch(host.origin + '/api/state', { headers: previous.headers })).status, 401)
   assert.deepEqual(await (await host.post(send)).json(), receipt)
   const finished = await until(host, receipt.messageId!, message => message.status === 'completed')
   assert.match(finished.text, /Plan the week/)
