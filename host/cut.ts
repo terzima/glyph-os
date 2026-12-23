@@ -2,10 +2,10 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
-import { link, lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
-import { FileError } from './files.ts'
+import { FileError, publish } from './files.ts'
 
 const MAX = { clips: 100, seconds: 600, name: 200, report: 64 * 1024 }
 const MIN_CLIP = 0.1
@@ -120,10 +120,10 @@ async function render(tools: Tools, folder: string, work: string, aspect: Plan['
     }
   }
   signal.throwIfAborted()
-  // Unlike rename, link refuses an existing name. The video goes last, so a visible draft always has its edit list.
-  await link(edits, join(folder, `${stem}.json`))
+  // Publish the video last so a visible draft always has its edit list.
+  await publish(edits, join(folder, `${stem}.json`))
   try {
-    await link(draft, join(folder, name))
+    await publish(draft, join(folder, name))
   } catch (error) {
     await rm(join(folder, `${stem}.json`), { force: true })
     throw error

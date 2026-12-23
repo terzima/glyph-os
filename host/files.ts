@@ -81,11 +81,7 @@ export class ProjectFiles {
       } finally {
         await file.close()
       }
-      // Unlike rename, link refuses an existing name, so a concurrent upload cannot be overwritten.
-      await link(temporary, target).catch(error => {
-        if (this.identity === undefined || error.code !== 'ENOTSUP') throw error
-        return claim(temporary!, target)
-      })
+      await publish(temporary, target)
       return { name, size, kind, ...revision }
     } catch (error) {
       throw (error as NodeJS.ErrnoException)?.code === 'EEXIST' ? taken() : explain(error)
@@ -202,7 +198,12 @@ export async function identify(folder: string): Promise<string> {
 }
 
 // exFAT and FAT drives have no links. Creating the name first still refuses an existing file.
-async function claim(temporary: string, target: string) {
+export async function publish(temporary: string, target: string) {
+  try {
+    return await link(temporary, target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOTSUP') throw error
+  }
   await (await open(target, 'wx', 0o600)).close()
   try {
     await rename(temporary, target)

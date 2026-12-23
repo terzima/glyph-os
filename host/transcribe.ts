@@ -2,12 +2,13 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
-import { link, lstat, open, rm } from 'node:fs/promises'
+import { lstat, open, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// Kept apart from FileError so files.ts can import this module without a cycle.
+import { publish } from './files.ts'
+
 export class SpeechError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -212,8 +213,7 @@ async function save(folder: string, name: string, segments: Segment[], videoTime
     } finally {
       await file.close()
     }
-    // Unlike rename, link refuses an existing name, so an owner's file is never overwritten.
-    await link(temporary, join(folder, name))
+    await publish(temporary, join(folder, name))
   } catch {
     // The saved copy only avoids repeating the work.
   } finally {
