@@ -1,15 +1,14 @@
 # Work board
 
-## M2 · Local Mac account trial
+## M3 · Models and project files
 
-[Try the Mac app](../README.md#try-the-mac-prototype). Live prompt review, optional CLI sign-in, file-backed agent profiles and editable project briefs are ready for owner evaluation. The demo remains the default. No remote access, delegated tools or running automations.
+[Try the Mac app](../README.md#try-the-mac-prototype). The owner confirmed messages arrived in the earlier live chat build. This iteration adds model choice, explicit history scope, usage estimates, local file import, Markdown exports and media inspection. No automatic model routing or autonomous file access.
 
-- Synthetic checks cover the upgrade from v1, a lost acknowledgment across clients, settings persistence, reviewed project context and CLI result handling. CLI fixtures cover account rejection, cancellation and token reports. Real provider replies, account changes, external billing and mobile devices remain unverified.
-- Next owner trial is a short conversation using an existing personal subscription. Check the reply, usage, context on the next turn and recovery after quitting. Keep original independent agents untouched.
-- Before widening access, qualify each account, model, permission boundary, interruption and restore path. Revisit provider terms before sharing the app. Replace last-write-wins drafts before remote editing.
+- Synthetic trials cover CLI arguments, recovery, usage arithmetic, model changes, reviewed context and project files. Real model selection, account pricing and physical mobile devices remain unverified.
+- Next, prove a second local capability with offline transcription. Compare existing local implementations before adopting any of them. Keep dependencies optional and preserve the original Paperclip and OpenClaw setups.
+- Before widening access, qualify account and tool permissions, lifecycle, restore, remote draft conflicts and provider terms.
 
 ## Later
 
-1. **M3** — import one independent agent with explicit skills and connection grants. Keep existing agents untouched.
-2. **M4** — bounded context, delegation, usage, reversible shared knowledge and archive.
-3. **M5** — authenticated remote access and physical iPhone, iPad and Android acceptance. Add specialist workspaces in order of actual use.
+1. **M4** — project-scoped agent actions, approved artifacts, delegation and reversible knowledge.
+2. **M5** — authenticated remote access and physical iPhone, iPad and Android acceptance. Add specialist workspaces in order of actual use.

@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Catalog, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -147,12 +147,12 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model, confirmedPrompt?: string) {
+  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt }, { seen })
+    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history }, { seen })
     this.releaseDraft(threadId)
   }
 
@@ -345,6 +345,25 @@ export class GlyphClient {
     this.update({ drafts })
   }
 
+  catalog() {
+    return this.request('/api/models') as Promise<Catalog>
+  }
+
+  projectFiles(project: string) {
+    return this.request('/api/files?project=' + encodeURIComponent(project)) as
+      Promise<{ files: ProjectFile[]; probe: boolean; folder: string }>
+  }
+
+  putFile(project: string, name: string, body: Blob) {
+    return this.request('/api/import?project=' + encodeURIComponent(project) + '&name=' + encodeURIComponent(name),
+      { method: 'POST', body }) as Promise<ProjectFile>
+  }
+
+  inspectFile(project: string, name: string) {
+    return this.request('/api/inspect?project=' + encodeURIComponent(project) + '&name=' + encodeURIComponent(name),
+      { method: 'POST' }) as Promise<{ text: string }>
+  }
+
   accounts() {
     return this.request('/api/accounts') as Promise<Accounts>
   }
@@ -353,15 +372,17 @@ export class GlyphClient {
     return this.request('/api/login', { method: 'POST', body: JSON.stringify(provider) })
   }
 
-  private async request(path: string, init: { method?: string; body?: string } = {}): Promise<unknown> {
+  private async request(path: string, init: { method?: string; body?: string | Blob } = {}): Promise<unknown> {
     const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(), path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT)
+    const timeout = path.startsWith('/api/import?') ? 120000
+      : path.startsWith('/api/inspect?') || path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT
+    const timer = setTimeout(() => abort.abort(), timeout)
     try {
       const response = await fetch(this.host.baseUrl + path, {
         ...init,
         cache: 'no-store',
         signal: abort.signal,
-        headers: { Authorization: `Bearer ${this.host.token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${this.host.token}`, 'Content-Type': typeof init.body === 'object' ? 'application/octet-stream' : 'application/json' },
       })
       const body = (await response.json().catch(() => null)) as { error?: string } | null
       if (response.status === 401) throw new Unauthorized('Access expired')

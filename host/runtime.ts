@@ -1,11 +1,27 @@
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { providerFor } from '../contracts/index.ts'
+import { modelId, providerFor, type TurnResult } from '../contracts/index.ts'
 import { runChat } from './cli.ts'
 import { FakeProvider, type Evidence, type Provider, type RunInput } from './provider.ts'
 
 export const personal = (directory: string) =>
   directory === join(homedir(), 'Library', 'Application Support', 'local.glyph.os')
+
+// Standard text API rates per million, 2026-12-23. Store the estimate with the reply.
+const rates = new Map<string, number[]>([
+  ['gpt-6.3-astra', [8, 0.40, 40]],
+  ['gpt-6.2-sol', [2, 0.10, 10]],
+  ['gpt-6.1-terra', [1, 0.05, 5]],
+  ['gpt-6-luna', [0.10, 0.01, 0.50]],
+])
+
+function codexEstimate(requested: string | undefined, result: TurnResult) {
+  const rate = rates.get(result.model ?? requested ?? '')
+  const { inputTokens: input, cachedInputTokens: cached, outputTokens: output } = result
+  if (!rate || input == null || cached == null || output == null || cached > input || result.cacheWriteTokens) return
+  const long = input > 272000
+  return (((input - cached) * rate[0] + cached * rate[1]) * (long ? 2 : 1) + output * rate[2] * (long ? 1.5 : 1)) / 1e6
+}
 
 export class Runtime implements Provider {
   private demo: FakeProvider
@@ -26,10 +42,11 @@ export class Runtime implements Provider {
       turn.evidence = { state: 'failed', error: 'Live chat requires the installed Mac app and a confirmed request.' }
       return
     }
-    void runChat(provider, input.prompt, turn.controller.signal).then(({ text, ...result }) => {
+    void runChat(provider, input.prompt, turn.controller.signal, modelId(input.model)).then(({ text, ...result }) => {
+      if (provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }
     }, () => {
-      turn.evidence = { state: 'failed', error: 'No reply received. Check the account and usage limits in Connections. This request won’t be retried.' }
+      turn.evidence = { state: 'failed', error: 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
     })
   }
 

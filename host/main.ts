@@ -1,4 +1,6 @@
-import { accounts, startLogin } from './accounts.ts'
+import { homedir } from 'node:os'
+import { FileError, ProjectFiles } from './files.ts'
+import { accounts, catalog, startLogin } from './accounts.ts'
 import { personal } from './runtime.ts'
 import { providers, type ProviderId } from '../contracts/index.ts'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -20,6 +22,8 @@ process.umask(0o077)
 mkdirSync(dataDirectory, { recursive: true })
 const webRoot = realpathSync(webDist)
 
+const projectsRoot = personal(dataDirectory) ? join(homedir(), 'Glyph OS', 'Projects') : join(dataDirectory, 'projects')
+const files = new ProjectFiles(projectsRoot)
 const MAX_BODY = 1024 * 1024
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -69,7 +73,7 @@ function startWriter(first: boolean) {
   return writer
 }
 
-function ask(request: { type: 'state' } | { type: 'command'; body: unknown }) {
+function ask(request: { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
   const id = ++seq
   return new Promise<Reply>(resolve => {
     pending.set(id, reply => {
@@ -88,11 +92,45 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   if (!timingSafeEqual(digest(request.headers.authorization ?? ''), expected)) {
     return json(response, 401, { error: 'Not authorized' })
   }
-  const method = { '/api/accounts': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST' }[path]
+  const method = {
+    '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/files': 'GET', '/api/import': 'POST', '/api/inspect': 'POST',
+  }[path]
   if (!method) return json(response, 404, { error: 'Not found' })
   if (request.method !== method) {
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
+  }
+  if (path === '/api/models') return json(response, 200, await catalog(personal(dataDirectory)))
+  if (path === '/api/files' || path === '/api/import' || path === '/api/inspect') {
+    const params = new URL(request.url!, origin).searchParams
+    const id = params.get('project') ?? ''
+    const name = params.get('name') ?? ''
+    const folder = (await ask({ type: 'project', id })).body
+    if (typeof folder !== 'string') {
+      return json(response, 404, { error: 'Project not found.' })
+    }
+    try {
+      if (path === '/api/import') {
+        if (Number(request.headers['content-length']) > 512 * 1024 * 1024) {
+          return json(response, 413, { error: 'Files can be at most 512 MiB.' })
+        }
+        request.setTimeout(120000)
+        return json(response, 200, await files.put(folder, name, request))
+      }
+      const items = await files.list(folder)
+      if (path === '/api/files') return json(response, 200, { files: items, probe: files.available(), folder: join(projectsRoot, folder) })
+      const file = items.find(item => item.name === name)
+      if (!file) return json(response, 404, { error: 'File not found.' })
+      const stop = new AbortController()
+      response.on('close', () => stop.abort())
+      const text = file.kind === 'text' ? (await files.read(folder, name)).toString('utf8')
+        : await files.probe(folder, name, AbortSignal.any([stop.signal, AbortSignal.timeout(25000)]))
+      return json(response, 200, { text })
+    } catch (error) {
+      if (error instanceof FileError) return json(response, error.status, { error: error.message })
+      return json(response, 500, { error: 'Could not complete this file operation. Check the project folder.' })
+    }
   }
   if (path === '/api/accounts') return json(response, 200, await accounts(personal(dataDirectory)))
   if (method === 'GET') {

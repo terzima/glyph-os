@@ -1,3 +1,4 @@
+import { validModelId } from '../contracts/index.ts'
 import { spawn } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -7,7 +8,15 @@ import { join } from 'node:path'
 
 export type CliProvider = 'codex' | 'claude' | 'google'
 export type AccountState = 'connected' | 'missing' | 'signed-out' | 'unsupported'
-export type ChatResult = { text: string; model?: string; inputTokens?: number; outputTokens?: number }
+export type ChatResult = {
+  text: string
+  model?: string // Observed, never the requested one.
+  inputTokens?: number // Includes both cache counts.
+  cachedInputTokens?: number
+  cacheWriteTokens?: number
+  outputTokens?: number
+  apiUsd?: number // The CLI's estimate at API prices, not a charge.
+}
 
 const STATUS_MS = 15_000
 const CHAT_MS = 10 * 60_000
@@ -44,6 +53,13 @@ const chatArgs = {
   ],
 }
 
+// --model alone still lets Claude Code answer with another model when one is refused, flagged or old.
+const claudePinned = {
+  CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1',
+  CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
+  CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP: '1',
+}
+
 export function executable(provider: CliProvider): string | undefined {
   const home = homedir()
   return [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/share/glyph-os/bin')]
@@ -70,7 +86,7 @@ function environment() {
   return env
 }
 
-async function run(file: string, args: string[], timeout: number, caller?: AbortSignal, input = '') {
+async function run(file: string, args: string[], timeout: number, caller?: AbortSignal, input = '', extra: NodeJS.ProcessEnv = {}) {
   const expired = AbortSignal.timeout(timeout)
   const signal = caller ? AbortSignal.any([caller, expired]) : expired
   signal.throwIfAborted()
@@ -78,7 +94,7 @@ async function run(file: string, args: string[], timeout: number, caller?: Abort
   try {
     return await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       // Its own process group, so stopping also reaches helpers the CLI started.
-      const child = spawn(file, args, { cwd, env: environment(), detached: true })
+      const child = spawn(file, args, { cwd, env: { ...environment(), ...extra }, detached: true })
       const guard = input && child.pid ? spawn(process.execPath,
         [fileURLToPath(new URL('./guard.ts', import.meta.url)), String(child.pid)],
         { cwd, env: environment(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }) : undefined
@@ -163,24 +179,34 @@ export async function checkAccount(provider: CliProvider): Promise<AccountState>
   return account(provider, executable(provider))
 }
 
-export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal): Promise<ChatResult> {
+export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string): Promise<ChatResult> {
+  if (modelId !== undefined && !validModelId(modelId)) throw new Error('Invalid model identifier')
   signal.throwIfAborted()
   const file = executable(provider)
   const state = await account(provider, file, signal)
   if (!file || state !== 'connected') {
     throw new Error(`${provider} subscription is not available: ${state}`)
   }
+  const args = modelId ? [...chatArgs[provider], '--model', modelId] : chatArgs[provider]
   if (provider === 'google') {
     const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
-    const { code, stdout } = await run(file, chatArgs.google, CHAT_MS, signal, input)
+    const { code, stdout } = await run(file, args, CHAT_MS, signal, input)
     const events = stdout.trim().split('\n').map(parse)
     const result = events.findLast(event => event?.event === 'result')?.result
     if (code !== 0 || result?.status !== 'SUCCESS' || typeof result.response !== 'string' || !result.response.trim()) {
       throw new Error('Google did not complete the reply')
     }
-    return { text: result.response, inputTokens: count(result.usage?.input_tokens), outputTokens: count(result.usage?.output_tokens) }
+    const { usage } = result
+    const cached = count(usage?.cache_read_tokens)
+    // Like Claude, Google reports cached input separately. Its init event only echoes the requested model.
+    return known({
+      text: result.response,
+      inputTokens: total(usage?.input_tokens, cached),
+      cachedInputTokens: cached,
+      outputTokens: count(usage?.output_tokens),
+    })
   }
-  const { code, stdout } = await run(file, chatArgs[provider], CHAT_MS, signal, prompt)
+  const { code, stdout } = await run(file, args, CHAT_MS, signal, prompt, provider === 'claude' && modelId ? claudePinned : {})
   return provider === 'codex' ? codexResult(code, stdout) : claudeResult(code, stdout)
 }
 
@@ -196,7 +222,17 @@ function codexResult(code: number | null, stdout: string): ChatResult {
   if (code !== 0 || !done || typeof text !== 'string') {
     throw failure('Codex', events.findLast(event => event?.type === 'error')?.message)
   }
-  return { text, inputTokens: count(done.usage?.input_tokens), outputTokens: count(done.usage?.output_tokens) }
+  // Codex names the serving model only when the service reroutes the turn.
+  const rerouted = items.filter(item => item.type === 'error')
+    .map(item => /^model rerouted: \S+ -> (\S+) \(/.exec(item.message)?.[1]).findLast(Boolean)
+  return known({
+    text,
+    model: rerouted,
+    inputTokens: count(done.usage?.input_tokens),
+    cachedInputTokens: count(done.usage?.cached_input_tokens),
+    cacheWriteTokens: count(done.usage?.cache_write_input_tokens),
+    outputTokens: count(done.usage?.output_tokens),
+  })
 }
 
 function claudeResult(code: number | null, stdout: string): ChatResult {
@@ -207,15 +243,18 @@ function claudeResult(code: number | null, stdout: string): ChatResult {
   }
   const { usage } = result
   const models = Object.keys(result.modelUsage ?? {})
-  const input = count(usage?.input_tokens)
-  return {
+  const cached = count(usage?.cache_read_input_tokens)
+  const written = count(usage?.cache_creation_input_tokens)
+  return known({
     text: result.result,
     model: models.length === 1 ? models[0] : undefined,
     // Claude reports cached input separately. Codex already includes it.
-    inputTokens: input === undefined ? undefined
-      : input + (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0),
+    inputTokens: total(usage?.input_tokens, cached, written),
+    cachedInputTokens: cached,
+    cacheWriteTokens: written,
     outputTokens: count(usage?.output_tokens),
-  }
+    apiUsd: count(result.total_cost_usd),
+  })
 }
 
 function parse(text: string): any {
@@ -227,5 +266,9 @@ function parse(text: string): any {
 }
 
 const count = (value: unknown) => typeof value === 'number' ? value : undefined
+const total = (input: unknown, ...cache: (number | undefined)[]) =>
+  typeof input === 'number' ? cache.reduce<number>((sum, value) => sum + (value ?? 0), input) : undefined
+const known = (result: ChatResult) =>
+  Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined)) as ChatResult
 const failure = (name: string, detail: unknown) =>
   new Error(typeof detail === 'string' && detail ? `${name}: ${detail.slice(0, 500)}` : `${name} did not complete the reply`)

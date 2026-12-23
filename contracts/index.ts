@@ -2,10 +2,22 @@ export const providers = ['codex', 'claude', 'google'] as const
 export type ProviderId = typeof providers[number]
 export type Accounts = Record<ProviderId, 'connected' | 'missing' | 'signed-out' | 'unsupported' | 'disabled'>
 export const liveModels = { codex: 'Codex · ChatGPT', claude: 'Claude Code', google: 'Google · Antigravity' } as const
-export type Model = 'Claude · Opus' | 'Claude · Sonnet' | 'Codex · GPT' | typeof liveModels[ProviderId]
+export type HistoryMode = 'provider' | 'all' | 'fresh'
+export type ProjectFile = { name: string; size: number; kind: 'text' | 'media' }
+export type Catalog = Record<ProviderId, string[]>
+export type Model = `${ProviderId}/${string}` | 'Claude · Opus' | 'Claude · Sonnet' | 'Codex · GPT' | typeof liveModels[ProviderId]
 export const models: Model[] = ['Claude · Opus', 'Claude · Sonnet', 'Codex · GPT', ...Object.values(liveModels)]
-export const providerFor = (model: Model) => providers.find(id => liveModels[id] === model)
-export type TurnResult = { error?: string; model?: string; inputTokens?: number; outputTokens?: number }
+export function validModelId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}(\[1m\])?$/i.test(value)
+}
+export function providerFor(model: Model) {
+  if (typeof model !== 'string') return undefined
+  return providers.find(id => liveModels[id] === model ||
+    (model.startsWith(id + '/') && validModelId(model.slice(id.length + 1))))
+}
+export const modelId = (model: Model) => model.split('/')[1]
+export const modelLabel = (model: Model) => modelId(model) ?? model
+export type TurnResult = { apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export type Profile = {
   instructions: string
@@ -21,7 +33,7 @@ export type Message = { result?: TurnResult; id: string; threadId: string; role:
 export type Snapshot = { revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
 export type Command = { id: string } & (
   | { type: 'recover' }
-  | { type: 'send'; confirmedPrompt?: string; threadId: string; text: string; model: Model }
+  | { type: 'send'; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
   | { type: 'create'; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }
   | { type: 'profile'; agentId: string; version: string; name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
@@ -31,12 +43,21 @@ export type Command = { id: string } & (
 )
 export type Receipt = { threadId?: string; messageId?: string }
 
-export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[]) {
-  const seed = thread?.brief ? messages.find(item => item.threadId === thread.id)?.id : undefined
-  const previous = messages.filter(m => m.threadId === thread?.id && m.model === model && m.status === 'completed')
-    .filter(m => m.id !== seed)
-    .slice(-12).map(m => (m.role === 'assistant' ? 'Assistant' : 'User') + ': ' + m.text)
-  while (previous.join('\n').length > 24000) previous.shift()
+export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider') {
+  const turns = messages.filter(m => m.threadId === thread?.id)
+  const previous: string[] = []
+  let remaining = 24000
+  for (let i = turns.length - 1; history !== 'fresh' && i > 0 && previous.length < 6; i--) {
+    const answer = turns[i]
+    const question = turns[i - 1]
+    if (answer.role !== 'assistant' || question.role !== 'user' || answer.status !== 'completed' ||
+        !providerFor(answer.model) || question.model !== answer.model ||
+        (history === 'provider' && providerFor(answer.model) !== providerFor(model))) continue
+    const pair = 'User: ' + question.text + '\n\nAssistant: ' + answer.text
+    remaining -= pair.length + (previous.length ? 2 : 0)
+    if (remaining < 0) break
+    previous.unshift(pair)
+  }
   return [
     agent && [agent.name + ' — ' + agent.role, agent.profile?.instructions,
       ...agent.profile?.skills.map(skill => skill.text) ?? []].join('\n\n'),

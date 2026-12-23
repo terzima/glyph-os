@@ -59,6 +59,13 @@ export class Store {
     this.provider.close()
   }
 
+  projectFolder(id: string) {
+    const row = this.db.prepare("SELECT title FROM threads WHERE id = ? AND kind = 'project'").get(id)
+    if (!row) return null
+    const title = Array.from(String(row.title).replace(/[^\p{L}\p{N} _-]+/gu, ' ').trim()).slice(0, 45).join('')
+    return title ? title + ' — ' + id : id
+  }
+
   snapshot(): Snapshot {
     const { revision } = this.db.prepare('SELECT revision FROM meta').get() as { revision: number }
     const agents = this.db.prepare('SELECT id, name, role, avatar FROM agents ORDER BY seq').all() as unknown as Agent[]
@@ -210,7 +217,7 @@ export class Store {
           const state = this.snapshot()
           const agent = state.agents.find(a => a.id === thread.agentId)
           if (agent?.profile?.error) throw new CommandError(409, agent.profile.error)
-          prompt = livePrompt(command.model, command.text, agent, thread, state.messages)
+          prompt = livePrompt(command.model, command.text, agent, thread, state.messages, command.history)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
@@ -355,7 +362,7 @@ function parse(input: unknown): Command {
   }
   const model = () => {
     const value = fields.model as Model
-    if (!models.includes(value)) throw new CommandError(400, 'Unknown model')
+    if (!models.includes(value) && !providerFor(value)) throw new CommandError(400, 'Unknown model')
     return value
   }
   const type = fields.type as Command['type']
@@ -363,7 +370,10 @@ function parse(input: unknown): Command {
     case 'recover':
       return { id: id('id'), type }
     case 'send':
-      return { id: id('id'), type, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
+      if (fields.history !== undefined && fields.history !== 'all' && fields.history !== 'provider' && fields.history !== 'fresh') {
+        throw new CommandError(400, 'Invalid history selection')
+      }
+      return { id: id('id'), type, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
     case 'profile':

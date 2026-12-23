@@ -21,12 +21,12 @@ const codexReply = lines(
   { type: 'thread.started', thread_id: 't' }, { type: 'turn.started' },
   { type: 'item.completed', item: { type: 'reasoning', text: 'hm' } },
   { type: 'item.completed', item: { type: 'agent_message', text: 'Hello' } },
-  { type: 'turn.completed', usage: { input_tokens: 20, cached_input_tokens: 5, output_tokens: 3 } },
+  { type: 'turn.completed', usage: { input_tokens: 20, cached_input_tokens: 5, cache_write_input_tokens: 4, output_tokens: 3 } },
 )
 const claudeReply = {
   type: 'result', subtype: 'success', is_error: false, result: 'Hello',
   usage: { input_tokens: 2, cache_read_input_tokens: 10, cache_creation_input_tokens: 5, output_tokens: 3 },
-  modelUsage: { 'claude-test': {} },
+  modelUsage: { 'claude-test': {} }, total_cost_usd: 0.25,
 }
 
 function setEnv(t: TestContext, name: string, value: string) {
@@ -96,9 +96,9 @@ test('only a subscription login counts as connected', async t => {
 test('returns the reply with total input usage', async t => {
   await t.test('google account quota and one headless turn', async t => {
     const cli = fake(t, 'agy', { stdout: '{"limits":[{}]}' }, { stdout: lines(
-      { event: 'result', result: { status: 'SUCCESS', response: 'Hello', usage: { input_tokens: 12, output_tokens: 2 } } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'Hello', usage: { input_tokens: 12, cache_read_tokens: 30, output_tokens: 2 } } },
     ) })
-    assert.deepEqual(await runChat('google', 'Hi', signal), { text: 'Hello', inputTokens: 12, outputTokens: 2 })
+    assert.deepEqual(await runChat('google', 'Hi', signal), { text: 'Hello', inputTokens: 42, cachedInputTokens: 30, outputTokens: 2 })
     const calls = cli.calls()
     assert.deepEqual(calls[1].args, ['usage', '--json'])
     assert.equal(JSON.parse(calls[2].input).message.content, 'Hi')
@@ -106,12 +106,64 @@ test('returns the reply with total input usage', async t => {
   })
   await t.test('codex', async t => {
     fake(t, 'codex', signedIn.codex, { stdout: codexReply })
-    assert.deepEqual(await runChat('codex', 'Hi', signal), { text: 'Hello', inputTokens: 20, outputTokens: 3 })
+    assert.deepEqual(await runChat('codex', 'Hi', signal), { text: 'Hello', inputTokens: 20, cachedInputTokens: 5, cacheWriteTokens: 4, outputTokens: 3 })
   })
   await t.test('claude', async t => {
     fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify(claudeReply) })
-    assert.deepEqual(await runChat('claude', 'Hi', signal), { text: 'Hello', model: 'claude-test', inputTokens: 17, outputTokens: 3 })
+    assert.deepEqual(await runChat('claude', 'Hi', signal), {
+      text: 'Hello', model: 'claude-test', inputTokens: 17, cachedInputTokens: 10, cacheWriteTokens: 5, outputTokens: 3, apiUsd: 0.25,
+    })
   })
+})
+
+test('leaves unreported usage and models unknown', async t => {
+  await t.test('codex', async t => {
+    fake(t, 'codex', signedIn.codex, { stdout: lines(
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Hello' } }, { type: 'turn.completed' },
+    ) })
+    assert.deepEqual(await runChat('codex', 'Hi', signal, 'gpt-test'), { text: 'Hello' })
+  })
+  await t.test('claude', async t => {
+    fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify({ type: 'result', is_error: false, result: 'Hello', modelUsage: { a: {}, b: {} } }) })
+    assert.deepEqual(await runChat('claude', 'Hi', signal, 'claude-test'), { text: 'Hello' })
+  })
+})
+
+test('requests exactly the selected model', async t => {
+  const google = lines({ event: 'init', init: { model: 'gemini-test-high' } }, { event: 'result', result: { status: 'SUCCESS', response: 'Hello' } })
+  const cases = [
+    ['codex', 'codex', 'gpt-test', signedIn.codex, codexReply],
+    ['claude', 'claude', 'claude-test[1m]', signedIn.claude, JSON.stringify(claudeReply)],
+    ['google', 'agy', 'gemini-test-high', { stdout: '{"limits":[{}]}' }, google],
+  ] as const
+  for (const [provider, name, model, status, stdout] of cases) {
+    await t.test(provider, async t => {
+      const cli = fake(t, name, status, { stdout })
+      const result = await runChat(provider, 'Hi', signal, model)
+      const chosen = cli.calls().at(-1)
+      await runChat(provider, 'Hi', signal)
+      const unchosen = cli.calls().at(-1)
+      assert.deepEqual(chosen.args, [...unchosen.args, '--model', model])
+      const pins = (env: object) => Object.keys(env).filter(key => /^CLAUDE_CODE_DISABLE_.*(FALLBACK|REMAP)$/.test(key)).length
+      assert.deepEqual([pins(chosen.env), pins(unchosen.env)], [provider === 'claude' ? 3 : 0, 0])
+      // Only Claude's reply names the model that answered.
+      assert.equal(result.model, provider === 'claude' ? 'claude-test' : undefined)
+    })
+  }
+  await t.test('a Codex reroute is reported', async t => {
+    fake(t, 'codex', signedIn.codex, { stdout: lines(
+      { type: 'item.completed', item: { type: 'error', message: 'model rerouted: gpt-test -> gpt-other (HighRiskCyberActivity)' } },
+    ) + '\n' + codexReply })
+    assert.equal((await runChat('codex', 'Hi', signal, 'gpt-test')).model, 'gpt-other')
+  })
+})
+
+test('rejects a malformed model before starting a CLI', async t => {
+  const cli = fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify(claudeReply) })
+  for (const model of ['', ' ', '--help', '-m', 'a b', 'a\n', 'a\0', 'a,b', '../a', 'a[2m]', 'a'.repeat(129)]) {
+    await assert.rejects(runChat('claude', 'Hi', signal, model), /Invalid model/, JSON.stringify(model))
+  }
+  assert.deepEqual(cli.calls(), [])
 })
 
 test('each turn rechecks the account, isolates the CLI and keeps the prompt off the command line', async t => {

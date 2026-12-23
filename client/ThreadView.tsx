@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
-import { providerFor, type Agent, type Message, type Model } from '../contracts'
+import { modelLabel, providerFor, type Agent, type Message, type Model } from '../contracts'
 import { growingInput } from './platform'
 import { Button, Txt, useColors } from './ui'
 
@@ -56,7 +56,9 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
             ? 'Reply lost. This request may have used your allowance. Stop waiting to continue.'
             : result?.error ?? statusText[message.status]
           const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
-          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, providerFor(message.model) ? result?.model : 'simulated', usage, status].filter(Boolean).join(' · ')
+          const observed = providerFor(message.model) ? result?.model ? 'Answered by ' + result.model : message.status === 'completed' ? 'Model unreported' : '' : 'simulated'
+          const price = result?.apiUsd != null ? '~$' + result.apiUsd.toFixed(4) + ' API equivalent' : ''
+          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, observed, usage, price, status].filter(Boolean).join(' · ')
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
@@ -130,8 +132,8 @@ export function Composer({ text, model, placeholder, busy, status, enterSends, a
           style={[{ color: colors.ink, fontSize: 16, lineHeight: 23, minHeight: 42, maxHeight: 220, paddingHorizontal: 9, paddingVertical: 9, textAlignVertical: 'top' }, growingInput]}
         />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9 }}>
-            <Txt size={13} tone="muted">{model} ▾</Txt>
+          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '65%' }}>
+            <Txt numberOfLines={1} size={13} tone="muted">{modelLabel(model)} ▾</Txt>
           </Button>
           <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
           {onStop

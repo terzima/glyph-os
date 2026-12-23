@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { livePrompt, providerFor, models, type Message, type Model } from '../contracts'
+import { livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
+import { FilesSheet } from './FilesSheet'
 import { AgentSheet } from './AgentSheet'
 import { ProjectSheet } from './ProjectSheet'
 import { ModelSheet, SettingsSheet } from './sheets'
@@ -70,9 +71,10 @@ type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
   | { kind: 'settings' }
   | { kind: 'model' }
+  | { kind: 'files' }
   | { kind: 'avatar'; agentId: string; fromSettings: boolean }
   | { kind: 'promote' }
-  | { kind: 'review'; prompt: string; model: Model; key: string }
+  | { kind: 'review'; history: HistoryMode; prompt: string; model: Model; key: string }
 
 function readLayout(): Layout {
   try {
@@ -139,13 +141,13 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
     ...now, tabs: now.tabs.filter((tab) => tab !== id), active: now.active === id ? null : now.active,
   }))
 
-  const send = async (confirmedPrompt?: string) => {
+  const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider') => {
     if (providerFor(model) && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
       const prompt = livePrompt(model, draftText(state, key), agent, thread, threadMessages)
-      return setSheet({ kind: 'review', prompt, model, key })
+      return setSheet({ kind: 'review', prompt, model, key, history })
     }
-    if (thread) return client.send(thread.id, model, confirmedPrompt)
+    if (thread) return client.send(thread.id, model, confirmedPrompt, history)
     try {
       const receipt = await client.startChat(model, confirmedPrompt)
       // Stay put if the person has moved on. The chat is in the list either way.
@@ -182,7 +184,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
   const reviewIssue = sheet?.kind !== 'review' ? null
     : state.status !== 'live' ? 'Reconnect before sending.'
-    : key !== sheet.key || model !== sheet.model || sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages)
+    : key !== sheet.key || model !== sheet.model || sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages, sheet.history)
       ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
   const editing = sheet?.kind === 'avatar' ? agents.find(({ id }) => id === sheet.agentId) : undefined
@@ -216,6 +218,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
             <Txt role="heading" testID="thread-title" numberOfLines={1} size={15} weight="600">{title}</Txt>
             <Txt numberOfLines={1} size={12.5} tone="muted">{subtitle}</Txt>
           </View>
+          {thread?.kind === 'project' ? <Button label="Files" testID="project-files" kind="soft" onPress={() => setSheet({ kind: 'files' })} /> : null}
           {thread && thread.kind !== 'project' && sent.length ? (
             <Button label={narrow ? '+ Project' : 'Start project'} testID="start-project" onPress={() => setSheet({ kind: 'promote' })} />
           ) : null}
@@ -252,11 +255,19 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         />
       </View>
 
+      {sheet?.kind === 'files' && thread?.kind === 'project' ? (
+        <FilesSheet key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
+          onInsert={text => {
+            const draft = draftText(client.getState(), key)
+            client.setDraft(key, draft ? draft + '\n\n' + text : text)
+            closeSheet()
+          }} />
+      ) : null}
       {sheet?.kind === 'settings' ? (
         <SettingsSheet client={client} narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId) => setSheet({ kind: 'avatar', agentId, fromSettings: true })} />
       ) : null}
       {sheet?.kind === 'model' ? (
-        <ModelSheet client={client} narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
+        <ModelSheet messages={threadMessages} client={client} narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
       ) : null}
       {sheet?.kind === 'avatar' && editing ? (
         <AgentSheet key={editing.id}
@@ -277,11 +288,24 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
           footer={<View style={{ padding: 12, gap: 8 }}>
             {reviewIssue ? <Txt role="alert">{reviewIssue}</Txt> : null}
             <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
-              onPress={() => { closeSheet(); void send(sheet.prompt) }} />
+              onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
           <Txt tone="muted">This is the text Glyph will send through the local CLI. Your account’s usage limits and any extra usage settings apply.</Txt>
+          {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
-          <Txt selectable>{sheet.prompt}</Txt>
+          {threadMessages.some(m => m.role === 'assistant' && m.status === 'completed' && providerFor(m.model)) ? (
+            <View style={{ gap: 6 }}>
+              <Txt weight="600">Conversation history</Txt>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                {(['fresh', 'provider', 'all'] as const).map(history =>
+                  <Button key={history} testID={'history-' + history} kind={sheet.history === history ? 'primary' : 'soft'}
+                    label={{ fresh: 'None', provider: 'This provider', all: 'All providers' }[history]}
+                    onPress={() => setSheet({ ...sheet, history, prompt: livePrompt(model, draftText(state, key), agent, thread, threadMessages, history) })} />)}
+              </View>
+              <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other providers with this one. ' : ''}Up to six exchanges. Agent instructions and the project brief stay included.</Txt>
+            </View>
+          ) : null}
+          <Txt selectable testID="review-prompt">{sheet.prompt}</Txt>
         </Sheet>
       ) : null}
     </View>

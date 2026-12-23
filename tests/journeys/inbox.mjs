@@ -14,14 +14,20 @@ async function startHost(t, accounts = false) {
   if (accounts) {
     const bin = join(home, '.local/bin')
     await mkdir(bin, { recursive: true })
+    await mkdir(join(home, '.codex'))
+    await writeFile(join(home, '.codex/models_cache.json'), JSON.stringify({models: [
+      {slug: 'gpt-6.3-astra', visibility: 'list'}, {slug: 'hidden', visibility: 'hide'},
+    ]}))
     for (const name of ['claude','agy','codex']) {
       await writeFile(join(bin, name), `#!${process.execPath}
 const fs = require('node:fs')
-if (process.argv[2] === 'login') console.log('Logged in using ChatGPT')
+if (process.argv[2] === 'auth') console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType:'max'}))
+else if (process.argv[2] === 'login') console.log('Logged in using ChatGPT')
 else if (process.argv[2] === 'exec') {
+  fs.writeFileSync(process.env.HOME + '/model', process.argv[process.argv.indexOf('--model') + 1])
   fs.writeFileSync(process.env.HOME + '/prompt', fs.readFileSync(0))
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Synthetic CLI reply'}}))
-  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:42,output_tokens:6}}))
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:42,cached_input_tokens:10,output_tokens:6}}))
 } else process.exit(1)
 `, { mode: 0o700 })
     }
@@ -147,7 +153,8 @@ test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 
   await ui('promote-accept').click()
   await ui('promote-sheet').waitFor({ state: 'hidden' })
   await ui('model-picker').click()
-  await ui('choose-codex').click()
+  await ui('models-codex').click()
+  await ui('choose-gpt-6.3-astra').click()
   await ui('composer').fill('Give me a headline')
   await ui('send').click()
   const preview = await ui('review-send').innerText()
@@ -162,6 +169,19 @@ test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 
   const prompt = await readFile(join(home, 'prompt'), 'utf8')
   assert.ok(preview.includes(prompt))
   assert.equal((await state()).messages.find(m => m.text === 'Synthetic CLI reply').result.inputTokens, 42)
+
+  assert.equal(await readFile(join(home, 'model'), 'utf8'), 'gpt-6.3-astra')
+  assert.equal((await state()).messages.find(m => m.text === 'Synthetic CLI reply').result.apiUsd, 0.0005)
+  await ui('project-files').click()
+  await ui('file-save-reply').click()
+  await page.locator('[data-testid^="file-reply-"]').first().click()
+  await ui('file-name').fill('Script')
+  await ui('file-save').click()
+  await ui('inspect-Script.md').click()
+  assert.match(await ui('file-preview').innerText(), /Synthetic CLI reply/)
+  await ui('file-insert').click()
+  assert.match(await ui('composer').inputValue(), /Script.md/)
+  await ui('composer').fill('')
 
   // Simulate an older client quitting with one lost receipt and one undelivered request.
   const requests = []
@@ -179,4 +199,20 @@ test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 
   assert.equal(requests.filter(r => r.type === 'send').length, 0)
   assert.deepEqual(requests.filter(r => r.type === 'recover').map(r => r.id), [command.id, 'never-arrived'])
   assert.equal((await state()).messages.filter(m => m.text === command.text).length, 1)
+  await ui('model-picker').click()
+  assert.match(await ui('usage').innerText(), /48 tokens/)
+  await ui('choose-codex').click()
+  await ui('send').click()
+  assert.match(await ui('review-prompt').innerText(), /Synthetic CLI reply/)
+  await ui('history-fresh').click()
+  assert.doesNotMatch(await ui('review-prompt').innerText(), /Synthetic CLI reply/)
+  await ui('sheet-close').click()
+  await ui('model-picker').click()
+  await ui('models-claude').click()
+  await ui('choose-claude-sonnet-5-6').click()
+  await ui('send').click()
+  assert.doesNotMatch(await ui('review-prompt').innerText(), /Synthetic CLI reply/)
+  await ui('history-all').click()
+  assert.match(await ui('review-prompt').innerText(), /Synthetic CLI reply/)
+  assert.doesNotMatch(await ui('review-prompt').innerText(), /Private demo/)
 })

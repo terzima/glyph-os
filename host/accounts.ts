@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { providers, type ProviderId } from '../contracts/index.ts'
+import { providers, validModelId, type Catalog, type ProviderId } from '../contracts/index.ts'
 import { checkAccount, executable } from './cli.ts'
 
 export async function accounts(enabled: boolean) {
@@ -32,4 +32,18 @@ exec /usr/bin/env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" LANG="$LANG" PAT
     await rm(folder, { recursive: true, force: true })
     return false
   }
+}
+
+export async function catalog(enabled: boolean): Promise<Catalog> {
+  const result: Catalog = { codex: [], claude: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], google: [] }
+  if (!enabled) return result
+  try {
+    const cache = JSON.parse(await readFile(join(homedir(), '.codex/models_cache.json'), 'utf8'))
+    for (const item of cache.models) {
+      if (item?.visibility === 'list' && validModelId(item.slug) && !result.codex.includes(item.slug)) result.codex.push(item.slug)
+    }
+  } catch {
+    // The cache is optional. A custom model ID still works.
+  }
+  return result
 }

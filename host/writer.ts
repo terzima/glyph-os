@@ -6,7 +6,7 @@ import { Profiles, ProfileError } from './profiles.ts'
 import { personal, Runtime } from './runtime.ts'
 import { CommandError, Store } from './store.ts'
 
-export type Request = { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
+export type Request = { seq: number; type: 'project'; id: string } | { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
 export type Reply = { seq: number; status: number; body: unknown }
 
 const port = parentPort!
@@ -23,7 +23,8 @@ function pump() {
 
 function handle(request: Exclude<Request, { type: 'close' }>): Reply {
   try {
-    const body = request.type === 'state' ? store.snapshot() : store.execute(request.body)
+    const body = request.type === 'project' ? store.projectFolder(request.id)
+      : request.type === 'state' ? store.snapshot() : store.execute(request.body)
     return { seq: request.seq, status: 200, body }
   } catch (error) {
     if (error instanceof CommandError || error instanceof ProfileError) return { seq: request.seq, status: error.status, body: { error: error.message } }

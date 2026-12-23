@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Pressable, View } from 'react-native'
-import { models, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
+import { Pressable, TextInput, View } from 'react-native'
+import { models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
 
@@ -19,12 +19,17 @@ function Choice({ label, detail, selected, testID, onPress }: { label: string; d
 }
 
 function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(model: Model): void; model?: Model }) {
+  const colors = useColors()
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [expanded, setExpanded] = useState<ProviderId | undefined>(model && providerFor(model))
+  const [custom, setCustom] = useState('')
   const [accounts, setAccounts] = useState<Accounts>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   async function refresh() {
     setBusy(true)
     setNotice('')
+    if (onPick) void client.catalog().then(setCatalog, () => setCatalog(undefined))
     try { setAccounts(await client.accounts()) }
     catch { setNotice('Unable to check accounts. Try refreshing.') }
     finally { setBusy(false) }
@@ -50,8 +55,31 @@ function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(m
         : status === 'unsupported' ? (id === 'google' ? 'Check account quota and hooks' : 'Subscription unavailable')
         : status === 'disabled' ? 'Mac app only' : status === 'signed-out' ? 'Signed out'
         : status === 'connected' ? 'Connected' : 'Checking…'
-      if (status === 'connected' && onPick) return <Choice key={id} label={name} detail="Live" selected={model === name}
-        testID={'choose-' + id} onPress={() => onPick(name)} />
+      if (status === 'connected' && onPick) {
+        const current = model && providerFor(model) === id ? modelId(model) : undefined
+        return <View key={id} style={{ gap: 4 }}>
+          <Button label={name} kind="soft" testID={'models-' + id} onPress={() => {
+            setExpanded(expanded === id ? undefined : id)
+            setCustom('')
+          }}>
+            <Txt weight="600" style={{ flex: 1 }}>{name}</Txt>
+            <Txt tone="muted" size={13}>{current ?? 'Models'} {expanded === id ? '▴' : '▾'}</Txt>
+          </Button>
+          {expanded === id ? <View role="radiogroup" aria-label={name}>
+            <Choice label="Provider default" selected={model === name} testID={'choose-' + id} onPress={() => onPick(name)} />
+            {catalog?.[id].map(slug => <Choice key={slug} label={slug} selected={slug === current}
+              detail={slug.includes('fable') ? 'May cost extra' : undefined}
+              testID={'choose-' + slug} onPress={() => onPick(`${id}/${slug}`)} />)}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <TextInput testID="custom-model" aria-label="Model ID" placeholder="Other model ID" placeholderTextColor={colors.muted}
+                autoCapitalize="none" autoCorrect={false} value={custom} onChangeText={setCustom}
+                style={{ flex: 1, padding: 12, color: colors.ink, backgroundColor: colors.base, borderRadius: 10 }} />
+              <Button label="Use ID" testID="use-custom" disabled={!validModelId(custom.trim())} onPress={() => onPick(`${id}/${custom.trim()}`)} />
+            </View>
+            {id === 'google' ? <Txt tone="muted" size={13}>Use a model ID from agy models.</Txt> : null}
+          </View> : null}
+        </View>
+      }
       return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingLeft: 12 }}>
         <View style={{ flex: 1 }}><Txt weight="500">{name}</Txt><Txt size={13} tone="muted">{detail}</Txt></View>
         {status === 'signed-out' || status === 'unsupported'
@@ -59,13 +87,25 @@ function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(m
       </View>
     })}
     {notice ? <Txt role="status">{notice}</Txt> : null}
-    <Txt size={13} tone="muted">Uses the provider’s own Mac CLI and default model. Live requests use your account limits. Google is optional. Use a personal account with Antigravity CLI.</Txt>
+    <Txt size={13} tone="muted">Live requests use your Mac CLI account. Available models depend on your plan.</Txt>
   </View>
 }
 
-export function ModelSheet({ client, model, onPick, ...sheet }: SheetProps & { client: GlyphClient; model: Model; onPick(model: Model): void }) {
+export function ModelSheet({ client, model, onPick, messages, ...sheet }: SheetProps & {
+  client: GlyphClient; model: Model; onPick(model: Model): void; messages: Message[]
+}) {
+  const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
+  const measured = turns.filter(m => m.result?.inputTokens != null && m.result.outputTokens != null)
+  const tokens = measured.reduce((n, m) => n + m.result!.inputTokens! + m.result!.outputTokens!, 0)
+  const priced = turns.filter(m => m.result?.apiUsd != null)
+  const estimate = priced.reduce((n, m) => n + m.result!.apiUsd!, 0)
   return (
-    <Sheet title="Model" testID="model-sheet" {...sheet}>
+    <Sheet title="Model & usage" tall testID="model-sheet" {...sheet}>
+      {turns.length ? <View testID="usage" style={{ gap: 5 }}>
+        <Txt weight="600">This conversation · {turns.length} live replies</Txt>
+        <Txt>{measured.length ? tokens.toLocaleString() + ' tokens' : 'Tokens unknown'} · {priced.length ? '$' + estimate.toFixed(4) : 'Unknown'} API equivalent</Txt>
+        <Txt size={12} tone="muted">Token counts for {measured.length}/{turns.length} replies. Estimated API prices for {priced.length}/{turns.length}. Estimates use reported costs or standard rates for the requested Codex model when the serving model is unknown. Subscription charges may differ.</Txt>
+      </View> : null}
       <Connections client={client} model={model} onPick={onPick} />
       <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>
