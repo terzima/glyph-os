@@ -120,3 +120,20 @@ Start with one installable HTTPS web client. Keep a desktop host installable wit
 **Phone qualification first.** [WebKit 321436](https://bugs.webkit.org/show_bug.cgi?id=321436) reports silent SpeechRecognition failure after media playback on a single iPhone. It does not establish failure of audio capture with host transcription. Trial that path first, with keyboard dictation as fallback. Play a private sample, pause, dictate a timestamped note, edit, save and verify exact revision, timestamp and text on the laptop. Include long dictation, interruptions and switching apps. Test Safari and Home Screen separately.
 
 Proposed screening targets per mode on a healthy connection: at least 19 of 20 trials succeed on the first attempt, zero lost or duplicated saves, and saved comments visible within five seconds. Measure transcription latency separately. A silent recording failure needs explicit recovery even if the overall rate passes. A phone failure calls for investigation of the mobile capture path. A desktop wrapper cannot fix it. No device trials or runtime comparisons have been run.
+
+## SQLite lab · independently rerun
+
+Provisional choice for the first synthetic slice: one host, one dedicated SQLite writer thread, parallel jobs outside transactions. Keep a bounded write queue. Rerun the crash matrix against that topology before live use.
+
+On this Apple M6 host with Node 26.14.0 and SQLite 3.54.1, the corrected full suite passed all nine latency runs, 200 targeted SIGKILL cases, a 400-job kill storm and five negative controls. An online snapshot restored 351 verified blobs. Eight paused claimers launched nothing. All 649 unfinished records remained unresolved with lookup disabled. With authoritative evidence they reconciled without a new effect. This verifies snapshot contents and mock receipts, not recovery of artifact bytes created after backup.
+
+Mixed WAL synchronous FULL, three runs per design, 1,000 jobs each. Eight concurrent job loops, two streams and one editor. Ranges of per-run p95, milliseconds.
+
+| Write path | Claim | Draft | Stream batch |
+| --- | ---: | ---: | ---: |
+| Separate processes | 5.3–7.1 | 223–237 | 123–398 |
+| One writer thread | 23.0–23.9 | 23.0–24.2 | 22.6–24.9 |
+
+The second design includes queueing and message delivery. Process count and file scheduling also changed. Both passed the 50 ms claim target. The single writer traded slower typical claims for much more responsive edits. In a separate forced 140 ms lock test the median delay of a 10 ms main-thread timer fell from 154.7 to 2.2 ms when the blocking driver moved off-thread. No power-loss, production-scale or physical device claims.
+
+**Additional failure outside the suite.** After mock acceptance and worker death, a stale empty lookup caused a second launch even after the simulated settle window. Returning unknown instead left one effect and an unresolved job. The experimental retry logic is unsafe for providers without authoritative lookup or guaranteed deduplication. J02 must cover this before live billing.
