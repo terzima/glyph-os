@@ -1,0 +1,44 @@
+// Worker thread. The only code that opens the database.
+import { join } from 'node:path'
+import { parentPort, workerData } from 'node:worker_threads'
+import { FakeProvider } from './provider.ts'
+import { CommandError, Store } from './store.ts'
+
+export type Request = { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
+export type Reply = { seq: number; status: number; body: unknown }
+
+const port = parentPort!
+const directory = workerData as string
+const store = new Store(join(directory, 'glyph.sqlite'), new FakeProvider(join(directory, 'fake-provider.sqlite')))
+
+let timer: NodeJS.Timeout | undefined
+function pump() {
+  clearTimeout(timer)
+  const delay = store.pump()
+  if (delay !== null) timer = setTimeout(pump, delay)
+}
+
+function handle(request: Exclude<Request, { type: 'close' }>): Reply {
+  try {
+    const body = request.type === 'state' ? store.snapshot() : store.execute(request.body)
+    return { seq: request.seq, status: 200, body }
+  } catch (error) {
+    if (error instanceof CommandError) return { seq: request.seq, status: error.status, body: { error: error.message } }
+    console.error(error)
+    return { seq: request.seq, status: 500, body: { error: 'The host could not save this. Try again.' } }
+  }
+}
+
+port.on('message', (request: Request) => {
+  if (request.type === 'close') {
+    clearTimeout(timer)
+    store.close()
+    port.close()
+    return
+  }
+  port.postMessage(handle(request))
+  if (request.type === 'command') pump()
+})
+
+pump()
+port.postMessage('ready')

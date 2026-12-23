@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import type { Snapshot } from '../contracts/index.ts'
+import { FakeProvider } from './provider.ts'
+import type { Evidence, RunInput } from './provider.ts'
+import { Store } from './store.ts'
+
+const model = 'Claude · Opus'
+let commands = 0
+const id = () => `command-${++commands}`
+
+function setup(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'glyph-host-'))
+  const clock = { now: 1_000_000 }
+  const open = () => {
+    const provider = new FakeProvider(join(directory, 'fake-provider.sqlite'), () => clock.now)
+    return { provider, store: new Store(join(directory, 'glyph.sqlite'), provider, () => clock.now) }
+  }
+  const context = {
+    ...open(),
+    clock,
+    restart() {
+      context.store.close()
+      Object.assign(context, open())
+    },
+    finish() {
+      context.store.pump()
+      clock.now += 60_000
+      context.store.pump()
+    },
+  }
+  t.after(() => {
+    context.store.close()
+    rmSync(directory, { recursive: true })
+  })
+  return context
+}
+
+const messageIn = (state: Snapshot, messageId?: string) => state.messages.find(message => message.id === messageId)!
+const launches = (provider: FakeProvider) =>
+  provider.db.prepare('SELECT runId, input FROM launches').all().map(row =>
+    ({ runId: row.runId as string, input: JSON.parse(row.input as string) as RunInput }))
+
+test('J01: promotion copies only the selected message, once, and leaves the DM usable', t => {
+  const c = setup(t)
+  c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'UNRELATED budget', model })
+  c.finish()
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Plan a launch', model })
+  const promote = { id: id(), type: 'promote', sourceMessageId: messageId, title: 'Launch' }
+  c.store.pump()
+  assert.throws(() => c.store.execute(promote), { status: 409 })
+  c.finish()
+
+  const { threadId } = c.store.execute(promote)
+  c.restart()
+  assert.deepEqual(c.store.execute(promote), { threadId })
+  assert.deepEqual(c.store.execute({ ...promote, id: id() }), { threadId })
+  assert.throws(() => c.store.execute({ ...promote, title: 'Other' }), { status: 409 })
+
+  const state = c.store.snapshot()
+  const projects = state.threads.filter(thread => thread.kind === 'project')
+  assert.deepEqual(projects, [{ id: threadId, title: 'Launch', kind: 'project', agentId: 'doug', model, sourceMessageId: messageId }])
+  const copied = state.messages.filter(message => message.threadId === threadId)
+  assert.deepEqual(copied.map(message => message.text), [messageIn(state, messageId).text])
+
+  const run = c.store.execute({ id: id(), type: 'send', threadId, text: 'Go', model })
+  c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Still here', model })
+  c.finish()
+  const input = launches(c.provider).find(launch => launch.runId === run.messageId)!.input
+  assert.deepEqual(input.messages.map(message => message.text), [copied[0].text, 'Go'])
+  assert.equal(JSON.stringify(input).includes('UNRELATED'), false)
+})
+
+test('J02: a retried send launches once and resumes the same run after restart', t => {
+  const c = setup(t)
+  const send = { id: id(), type: 'send', threadId: 'dm-doug', text: 'Hello', model }
+  c.store.execute({ id: id(), type: 'draft', threadId: 'dm-doug', text: 'Hello' })
+  const receipt = c.store.execute(send)
+  c.store.pump()
+  c.clock.now += 1000
+  c.store.pump()
+  const partial = messageIn(c.store.snapshot(), receipt.messageId)
+  assert.equal(partial.status, 'running')
+  assert.ok(partial.text)
+
+  c.restart()
+  assert.deepEqual(c.store.execute(send), receipt)
+  c.finish()
+  const state = c.store.snapshot()
+  assert.equal(messageIn(state, receipt.messageId).status, 'completed')
+  assert.ok(messageIn(state, receipt.messageId).text.startsWith(partial.text))
+  assert.equal(state.messages.length, 2)
+  assert.deepEqual(state.drafts, {})
+  assert.equal(launches(c.provider).length, 1)
+  assert.deepEqual(c.store.db.prepare('SELECT kind FROM events ORDER BY seq').all().map(row => row.kind),
+    ['queued', 'launching', 'running', 'completed'])
+})
+
+test('J02: a stale completion cannot overwrite a cancellation', t => {
+  const c = setup(t)
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Hello', model })
+  c.store.pump()
+  c.clock.now += 1000
+  c.store.pump()
+  c.store.execute({ id: id(), type: 'cancel', messageId })
+  const canceled = c.store.snapshot()
+  assert.equal(messageIn(canceled, messageId).status, 'canceled')
+  c.store.observe(messageId!, { state: 'completed', text: 'late' })
+  c.finish()
+  c.store.observe(messageId!, { state: 'completed', text: 'late' })
+  assert.deepEqual(c.store.snapshot(), canceled)
+  assert.equal(c.provider.lookup(messageId!), null)
+})
+
+test('canceling a queued reply never launches it', t => {
+  const c = setup(t)
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Hello', model })
+  c.store.execute({ id: id(), type: 'cancel', messageId })
+  c.finish()
+  assert.equal(launches(c.provider).length, 0)
+})
+
+test('J02: a lost acknowledgement with a stale lookup stays unknown until evidence arrives', t => {
+  const c = setup(t)
+  const launch = c.provider.launch.bind(c.provider)
+  let attempts = 0
+  c.provider.launch = (runId, input) => {
+    attempts++
+    launch(runId, input)
+    throw new Error('acknowledgement lost')
+  }
+  c.provider.lookup = () => null
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Hello', model })
+  c.store.pump()
+  c.finish()
+  assert.equal(messageIn(c.store.snapshot(), messageId).status, 'unknown')
+  assert.equal(attempts, 1)
+
+  c.restart()
+  c.finish()
+  assert.equal(messageIn(c.store.snapshot(), messageId).status, 'completed')
+  assert.equal(launches(c.provider).length, 1)
+})
+
+test('J02: a crash before acceptance, or a session closed before the prompt, is never relaunched', t => {
+  const c = setup(t)
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Hello', model })
+  c.store.db.exec("UPDATE runs SET phase = 'launching'")
+  c.restart()
+  c.finish()
+  assert.equal(messageIn(c.store.snapshot(), messageId).status, 'unknown')
+  assert.equal(launches(c.provider).length, 0)
+
+  const closed: Evidence = { state: 'created', closed: true }
+  c.provider.launch = () => {}
+  c.provider.lookup = () => closed
+  const second = c.store.execute({ id: id(), type: 'send', threadId: 'dm-lola', text: 'Hello', model })
+  c.store.pump()
+  c.provider.launch = () => assert.fail('relaunched')
+  c.finish()
+  assert.equal(messageIn(c.store.snapshot(), second.messageId).status, 'unknown')
+})
+
+test('replies in one thread run in order and see the earlier answer', t => {
+  const c = setup(t)
+  const first = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'One', model })
+  const second = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Two', model })
+  c.store.pump()
+  assert.deepEqual(launches(c.provider).map(launch => launch.runId), [first.messageId])
+  c.finish()
+  c.finish()
+  const input = launches(c.provider).find(launch => launch.runId === second.messageId)!.input
+  assert.deepEqual(input.messages.map(message => message.role), ['user', 'assistant', 'user'])
+})
+
+test('drafts, chats and avatars persist, and receipts keep no draft text', t => {
+  const c = setup(t)
+  assert.deepEqual(c.store.snapshot().threads.map(thread => thread.title), ['Doug', 'Lola', 'Felix', 'Stella'])
+  c.store.execute({ id: id(), type: 'draft', threadId: 'dm-doug', text: 'OBSOLETE' })
+  c.store.execute({ id: id(), type: 'draft', threadId: 'dm-doug', text: 'Current' })
+  c.store.execute({ id: id(), type: 'avatar', agentId: 'doug', avatar: '👩🏽‍🚀' })
+  const { threadId } = c.store.execute({ id: crypto.randomUUID(), type: 'create', title: 'Ideas', model: 'Codex · GPT' })
+  c.restart()
+  const state = c.store.snapshot()
+  assert.deepEqual(state.drafts, { 'dm-doug': 'Current' })
+  assert.equal(state.agents[0].avatar, '👩🏽‍🚀')
+  assert.deepEqual(state.threads.at(-1), { id: threadId, title: 'Ideas', kind: 'chat', agentId: null, model: 'Codex · GPT' })
+  assert.equal(JSON.stringify(c.store.db.prepare('SELECT * FROM receipts').all()).includes('OBSOLETE'), false)
+})
+
+test('invalid commands change nothing', t => {
+  const c = setup(t)
+  const before = c.store.snapshot()
+  const invalid: [number, unknown][] = [
+    [400, null],
+    [400, { id: '', type: 'draft', threadId: 'dm-doug', text: 'x' }],
+    [400, { id: 'a', type: 'send', threadId: 'dm-doug', text: '  ', model }],
+    [400, { id: 'a', type: 'send', threadId: 'dm-doug', text: 'x', model: 'other' }],
+    [400, { id: 'a', type: 'avatar', agentId: 'doug', avatar: 'DG' }],
+    [400, { id: 'a', type: 'constructor' }],
+    [404, { id: 'a', type: 'draft', threadId: 'missing', text: 'x' }],
+    [404, { id: 'a', type: 'promote', sourceMessageId: 'missing', title: 'x' }],
+  ]
+  for (const [status, command] of invalid) assert.throws(() => c.store.execute(command), { status })
+  assert.deepEqual(c.store.snapshot(), before)
+})

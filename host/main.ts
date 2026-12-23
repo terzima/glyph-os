@@ -1,0 +1,169 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { mkdirSync, realpathSync } from 'node:fs'
+import { readFile, realpath } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { extname, isAbsolute, join, sep } from 'node:path'
+import { Worker } from 'node:worker_threads'
+import type { Reply, Request } from './writer.ts'
+
+const [dataDirectory, webDist] = process.argv.slice(2)
+if (process.argv.length !== 4 || !isAbsolute(dataDirectory) || !isAbsolute(webDist)) {
+  console.error('usage: node host/main.ts <absolute-data-directory> <absolute-web-dist>')
+  process.exit(2)
+}
+process.umask(0o077)
+mkdirSync(dataDirectory, { recursive: true })
+const webRoot = realpathSync(webDist)
+
+const MAX_BODY = 1024 * 1024
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json', '.map': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff',
+  '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8',
+}
+
+const token = randomBytes(32).toString('base64url')
+const digest = (value: string) => createHash('sha256').update(value).digest()
+const expected = digest(`Bearer ${token}`)
+let origin = ''
+let stopping = false
+
+const pending = new Map<number, (reply: Reply) => void>()
+let seq = 0
+let worker = startWriter(true)
+
+function startWriter(first: boolean) {
+  const writer = new Worker(new URL('./writer.ts', import.meta.url), { workerData: dataDirectory })
+  let ready = false
+  writer.on('message', (message: 'ready' | Reply) => {
+    if (message === 'ready') {
+      ready = true
+      if (first) server.listen(0, '127.0.0.1')
+      return
+    }
+    pending.get(message.seq)?.(message)
+  })
+  writer.on('error', error => console.error(error))
+  writer.on('exit', () => {
+    // The outcome is uncertain, so the client retries with the same command ID.
+    for (const [id, resolve] of pending) {
+      resolve({ seq: id, status: 503, body: { error: 'The host is restarting. Try again.' } })
+    }
+    if (stopping) process.exit(0)
+    if (!ready) process.exit(1)
+    worker = startWriter(false)
+  })
+  return writer
+}
+
+function ask(request: { type: 'state' } | { type: 'command'; body: unknown }) {
+  const id = ++seq
+  return new Promise<Reply>(resolve => {
+    pending.set(id, reply => {
+      pending.delete(id)
+      resolve(reply)
+    })
+    worker.postMessage({ ...request, seq: id } satisfies Request)
+  })
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+}
+
+async function api(request: IncomingMessage, response: ServerResponse, path: string) {
+  if (!timingSafeEqual(digest(request.headers.authorization ?? ''), expected)) {
+    return json(response, 401, { error: 'Not authorized' })
+  }
+  const method = { '/api/state': 'GET', '/api/command': 'POST' }[path]
+  if (!method) return json(response, 404, { error: 'Not found' })
+  if (request.method !== method) {
+    response.setHeader('Allow', method)
+    return json(response, 405, { error: 'Method not allowed' })
+  }
+  if (method === 'GET') {
+    const reply = await ask({ type: 'state' })
+    return json(response, reply.status, reply.body)
+  }
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > MAX_BODY) {
+      response.setHeader('Connection', 'close')
+      return json(response, 413, { error: 'This message is too long' })
+    }
+    chunks.push(chunk)
+  }
+  let body: unknown
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    return json(response, 400, { error: 'Invalid JSON' })
+  }
+  const reply = await ask({ type: 'command', body })
+  json(response, reply.status, reply.body)
+}
+
+async function readAsset(path: string) {
+  // Resolve symlinks before the containment check.
+  const file = await realpath(join(webRoot, path))
+  if (!file.startsWith(webRoot + sep)) throw new Error('Outside the web directory')
+  return { data: await readFile(file), type: mime[extname(file).toLowerCase()] ?? 'application/octet-stream' }
+}
+
+async function asset(request: IncomingMessage, response: ServerResponse, path: string) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return json(response, 405, { error: 'Method not allowed' })
+  let found
+  try {
+    const decoded = decodeURIComponent(path)
+    found = await readAsset(decoded === '/' ? 'index.html' : decoded)
+  } catch {
+    // Extensionless paths are client routes.
+    if (extname(path) || /%|\\/.test(path)) return json(response, 404, { error: 'Not found' })
+    try {
+      found = await readAsset('index.html')
+    } catch {
+      return json(response, 404, { error: 'The web app has not been built' })
+    }
+  }
+  response.writeHead(200, { 'Content-Type': found.type, 'Content-Length': found.data.length })
+  response.end(request.method === 'HEAD' ? undefined : found.data)
+}
+
+const server = createServer(async (request, response) => {
+  response.setHeader('Cache-Control', 'no-store')
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+  response.setHeader('Referrer-Policy', 'no-referrer')
+  response.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+  try {
+    // The Host check blocks DNS rebinding. Browsers omit Origin on same-origin GET.
+    const from = request.headers.origin
+    if (`http://${request.headers.host}` !== origin || (from !== undefined && from !== origin)) {
+      return json(response, 403, { error: 'Forbidden' })
+    }
+    const path = (request.url ?? '/').split('?')[0]
+    await (path.startsWith('/api/') ? api : asset)(request, response, path)
+  } catch (error) {
+    if (request.destroyed && !request.complete) return
+    console.error(error)
+    if (!response.headersSent) json(response, 500, { error: 'The host could not complete this request' })
+  }
+})
+server.on('listening', () => {
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  console.log(`${origin}/#token=${token}`)
+})
+
+function stop() {
+  if (stopping) return
+  stopping = true
+  server.close()
+  worker.postMessage({ type: 'close' } satisfies Request)
+}
+process.on('SIGTERM', stop)
+process.on('SIGINT', stop)
