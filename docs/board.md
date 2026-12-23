@@ -6,7 +6,7 @@ Foundation only. The [architecture](architecture.md) and [reuse register](reuse.
 
 **Outcome.** From an agent DM, decline or accept a handoff. Open a project in a new tab, start a fake task and recover the same result after refresh. A second device can open the same project. No real agent or business data.
 
-**First owner trial.** Start with an installable Mac demo of the shared Expo Inbox inside Tauri, connected to a separate local host. Use a second isolated client to exercise reconnect. Preserve the phone layout and native bundle. If a real integration blocker appears, reproduce it with the same UI in Electron before switching. A phone-sized browser is provisional evidence. Record iPhone acceptance separately.
+**First owner trial.** Start with an installable Mac demo of the shared Expo Inbox inside Tauri, connected to a separate local host. Use a second isolated client to exercise reconnect. Preserve the phone layout and native bundle. Verify a draft and its caret survive layout changes, and the draft survives relaunch. Test real keyboard and window focus on the Mac. If a real integration blocker appears, reproduce it with the same UI in Electron before switching. A phone-sized browser is provisional evidence. Record iPhone acceptance separately.
 
 **Before coding.** Confirm the [module boundaries](architecture.md), pin compatible tools, isolate fixtures and document rollback. One Opus builder owns this slice. Use one shared client, host and small command contract. Add TypeScript, import-boundary and journey checks with the first application files. Repeat single-writer crash checks before connecting a live provider.
 
