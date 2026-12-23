@@ -139,6 +139,10 @@ test('J02: a lost acknowledgement with a stale lookup stays unknown until eviden
   c.finish()
   assert.equal(messageIn(c.store.snapshot(), messageId).status, 'unknown')
   assert.equal(attempts, 1)
+  const followUp = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Use that answer', model })
+  c.store.pump()
+  assert.equal(messageIn(c.store.snapshot(), followUp.messageId).status, 'queued')
+  c.store.execute({ id: id(), type: 'cancel', messageId: followUp.messageId })
 
   c.restart()
   c.finish()

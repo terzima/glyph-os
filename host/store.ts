@@ -114,7 +114,7 @@ export class Store {
     const input = this.transaction(() => {
       // One reply at a time per thread, so each run sees the answer before it.
       const blocked = this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id = r.messageId
-        WHERE m.threadId = ? AND r.phase IN ('launching', 'attached')`).get(run.threadId)
+        WHERE m.threadId = ? AND r.phase IN ('launching', 'attached', 'reconcile', 'canceling')`).get(run.threadId)
       if (blocked) return null
       const built = this.input(run)
       this.setPhase(run.id, 'launching')
