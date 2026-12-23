@@ -1,0 +1,17 @@
+[package]
+name = "glyph-os"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+tauri = { version = "2", features = ["custom-protocol"] }
+
+[profile.release]
+# build.sh strips with Apple's tool. A minimal Rust toolchain may lack a working rust-objcopy.
+strip = false
