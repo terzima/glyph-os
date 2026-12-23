@@ -1,3 +1,5 @@
+import { LibrarySheet } from './LibrarySheet'
+import type { ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
 import { livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
@@ -71,7 +73,7 @@ type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
   | { kind: 'settings' }
   | { kind: 'model' }
-  | { kind: 'files' }
+  | { kind: 'files' | 'library' }
   | { kind: 'avatar'; agentId: string; fromSettings: boolean }
   | { kind: 'promote' }
   | { kind: 'review'; history: HistoryMode; prompt: string; model: Model; key: string }
@@ -94,6 +96,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   // Phones open to the list. A desktop window that becomes narrow stays in its conversation.
   const [showList, setShowList] = useState(narrow)
   const [sheet, setSheet] = useState<OpenSheet | null>(null)
+  const [actions, setActions] = useState<Record<string, ToolRequest | undefined>>({})
   const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
   const activeRef = useRef(layout.active)
   activeRef.current = layout.active
@@ -115,6 +118,8 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === running?.id)
   const model = chosenModels[key] ?? thread?.model ?? models[0]!
 
+  const action = actions[key]
+  const select = (value?: ToolRequest) => setActions(now => ({ ...now, [key]: value }))
   const sends = pendingSends(state, key)
   const creating = isNew ? state.outbox.filter(({ command }) => command.type === 'create') : []
   const sent = threadMessages.filter(({ role }) => role === 'user')
@@ -144,12 +149,13 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider') => {
     if (providerFor(model) && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
-      const prompt = livePrompt(model, draftText(state, key), agent, thread, threadMessages)
-      return setSheet({ kind: 'review', prompt, model, key, history })
+      confirmedPrompt = livePrompt(model, draftText(state, key), agent, thread, threadMessages, history)
     }
-    if (thread) return client.send(thread.id, model, confirmedPrompt, history)
+    if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
+    if (action) select()
+    if (thread) return client.send(thread.id, model, confirmedPrompt, history, action)
     try {
-      const receipt = await client.startChat(model, confirmedPrompt)
+      const receipt = await client.startChat(model, confirmedPrompt, action)
       // Stay put if the person has moved on. The chat is in the list either way.
       if (receipt?.threadId && activeRef.current === NEW_CHAT) open(receipt.threadId)
     } catch (error) {
@@ -235,6 +241,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         <Messages
           key={`messages-${key}`} messages={threadMessages} pending={pending} agent={agent} offline={state.status !== 'live'}
           empty={<Empty title={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'What’s on your mind?'}>{thread ? null : 'Pick a model below and start typing. No agent or project needed.'}</Empty>}
+          onReveal={(library, name) => void client.reveal(library, name).catch(() => setFailure('Check the selected Library folder and reconnect its drive.'))}
           projectFor={projectFor} onOpenProject={open} onCancel={cancel}
         />
 
@@ -245,6 +252,14 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
           </View>
         ) : null}
 
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
+          <Button testID="open-library" label={action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
+            kind={action ? 'soft' : 'plain'} onPress={() => setSheet({ kind: 'library' })} />
+          {action ? <Button label="Remove" onPress={() => select()} /> : null}
+          {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
+            onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
+              prompt: livePrompt(model, draftText(state, key), agent, thread, threadMessages) })} /> : null}
+        </View>
         <Composer
           key={`composer-${key}`} text={draftText(state, key)} model={model} status={status}
           placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'Start a new chat'}
@@ -255,6 +270,8 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         />
       </View>
 
+      {sheet?.kind === 'library' ? <LibrarySheet key={key} client={client} narrow={narrow} selection={action}
+        onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
         <FilesSheet key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
           onInsert={text => {
@@ -290,7 +307,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
             <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
-          <Txt tone="muted">This is the text Glyph will send through the local CLI. Your account’s usage limits and any extra usage settings apply.</Txt>
+          <Txt tone="muted">Chat context for the local CLI. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
           {threadMessages.some(m => m.role === 'assistant' && m.status === 'completed' && providerFor(m.model)) ? (

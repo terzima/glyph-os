@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { Catalog, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -16,7 +16,7 @@ export type Entry = {
   command: Command
   createdAt: number
   /** First message of a new chat, sent once the chat exists. Its ID is fixed up front so a replay cannot send twice. */
-  followUp?: { confirmedPrompt?: string; id: string; text: string }
+  followUp?: { action?: ToolRequest; confirmedPrompt?: string; id: string; text: string }
   /** User messages already in the thread when this was sent. Lets a landed message be recognised before its receipt. */
   seen?: number
   receipt?: Receipt
@@ -147,19 +147,19 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode) {
+  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history }, { seen })
+    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action }, { seen })
     this.releaseDraft(threadId)
   }
 
-  startChat(model: Model, confirmedPrompt?: string): Promise<Receipt> | null {
+  startChat(model: Model, confirmedPrompt?: string, action?: ToolRequest): Promise<Receipt> | null {
     const text = draftText(this.state, NEW_CHAT).trim()
     if (!text) return null
-    const id = this.enqueue({ type: 'create', title: titleFrom(text), model }, { followUp: { id: this.newId(), text, confirmedPrompt } })
+    const id = this.enqueue({ type: 'create', title: titleFrom(text), model }, { followUp: { action, id: this.newId(), text, confirmedPrompt } })
     this.releaseDraft(NEW_CHAT)
     return this.track(id)
   }
@@ -262,7 +262,7 @@ export class GlyphClient {
           this.update({ notice: 'Chat created. Review the restored draft before sending.' })
         }
       } else {
-        this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
+        this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, action: entry.followUp.action, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
       }
     }
     this.store.remove(OUTBOX + id)
@@ -345,6 +345,23 @@ export class GlyphClient {
     this.update({ drafts })
   }
 
+  library() {
+    return this.request('/api/library') as Promise<LibraryInfo>
+  }
+
+  async chooseFolder() {
+    await this.request('/api/library/choose', { method: 'POST' })
+  }
+
+  async reveal(id: string, name?: string) {
+    await this.request('/api/library/reveal?' + new URLSearchParams({ id, name: name ?? '' }), { method: 'POST' })
+  }
+
+  importFile(id: string, file: File) {
+    return this.request('/api/library/import?' + new URLSearchParams({ id, name: file.name }),
+      { method: 'POST', body: file }) as Promise<ProjectFile>
+  }
+
   catalog() {
     return this.request('/api/models') as Promise<Catalog>
   }
@@ -374,7 +391,7 @@ export class GlyphClient {
 
   private async request(path: string, init: { method?: string; body?: string | Blob } = {}): Promise<unknown> {
     const abort = new AbortController()
-    const timeout = path.startsWith('/api/import?') ? 120000
+    const timeout = path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
       : path.startsWith('/api/inspect?') || path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT
     const timer = setTimeout(() => abort.abort(), timeout)
     try {

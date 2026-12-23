@@ -1,0 +1,154 @@
+import { useEffect, useState } from 'react'
+import { Pressable, View } from 'react-native'
+import type { LibraryInfo, ProjectFile, ToolRequest } from '../contracts'
+import type { GlyphClient } from './connection'
+import { DropZone } from './DropZone'
+import { Button, Sheet, Txt, useColors } from './ui'
+
+type Props = {
+  client: GlyphClient
+  narrow: boolean
+  onClose(): void
+  selection?: ToolRequest
+  onUse(value: ToolRequest): void
+}
+type Tool = LibraryInfo['tools'][number]
+
+// Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
+const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.name === 'Error' && failure.message ? failure.message : fallback
+const accepts = (tool: Tool, name: string) => tool.extensions.some((extension) => name.toLowerCase().endsWith(extension))
+const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
+
+export function LibrarySheet({ client, narrow, onClose, selection, onUse }: Props) {
+  const colors = useColors()
+  const [info, setInfo] = useState<LibraryInfo>()
+  const [toolId, setToolId] = useState(selection?.tool)
+  /** In the order chosen, which is the order the tool receives. */
+  const [picked, setPicked] = useState(selection?.files ?? [])
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const run = async (label: string, fallback: string, work: () => Promise<void>) => {
+    setBusy(label)
+    setError('')
+    setNotice('')
+    try { await work() }
+    catch (failure) { setError(reason(failure, fallback)) }
+    finally { setBusy('') }
+  }
+
+  const load = async () => {
+    const next = await client.library()
+    const sameLibrary = next.id === (info?.id ?? selection?.library)
+    // A disconnected folder lists nothing. Keep the choices until it can be checked again.
+    const kept = !sameLibrary ? [] : !next.available ? picked
+      : picked.filter((pick) => next.files.some((file) => file.name === pick.name && file.revision === pick.revision))
+    const dropped = picked.filter((pick) => !kept.includes(pick))
+    setInfo(next)
+    setPicked(kept)
+    if (dropped.length) setNotice(`Changed or no longer in this library, so not selected: ${namesOf(dropped)}.`)
+  }
+  const refresh = () => run('Loading library…', 'Could not load the library. Try refreshing.', load)
+  useEffect(() => { void refresh() }, [client])
+
+  const chooseFolder = () => run('Choose a folder in the Finder window…', 'Could not choose a folder. Refresh to see the current one.', async () => {
+    await client.chooseFolder()
+    await load()
+  })
+
+  const reveal = (id: string, name?: string) => run('Opening Finder…', 'Could not show that in Finder.', () => client.reveal(id, name))
+
+  const add = (files: File[], folders: string[]) => info && run('Adding files…', 'Could not add those files. Try refreshing.', async () => {
+    const problems = folders.map((name) => `${name} is a folder. Add the files inside it.`)
+    for (const [index, file] of files.entries()) {
+      setBusy(`Adding ${file.name} (${index + 1} of ${files.length})…`)
+      try { await client.importFile(info.id, file) }
+      catch (failure) { problems.push(`${file.name}: ${reason(failure, 'could not confirm it was added.')}`) }
+    }
+    await load().catch(() => problems.push('Could not refresh the list. Try refreshing.'))
+    setError(problems.join('\n'))
+  })
+
+  const tools = info?.tools ?? []
+  const tool = tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
+  const unsupported = tool ? picked.filter(({ name }) => !accepts(tool, name)) : []
+  const problem = !tool ? 'Choose a tool.'
+    : !picked.length ? 'Choose at least one file.'
+      : unsupported.length ? `${tool.label} can’t use ${namesOf(unsupported)}.`
+        : picked.length > tool.limit ? `${tool.label} takes up to ${tool.limit} ${tool.limit === 1 ? 'file' : 'files'}.` : ''
+
+  const toggle = ({ name, revision }: ProjectFile) => {
+    if (picked.some((pick) => pick.name === name)) setPicked(picked.filter((pick) => pick.name !== name))
+    else if (revision) setPicked(tool?.limit === 1 ? [{ name, revision }] : [...picked, { name, revision }])
+  }
+
+  const ready = Boolean(info?.available) && !busy
+  const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
+
+  return (
+    <Sheet title="Library" testID="library-sheet" narrow={narrow} tall onClose={onClose}
+      footer={info?.available ? <View style={{ paddingHorizontal: 22, paddingVertical: 14, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
+        {tool ? <View testID="library-disclosure" style={{ gap: 2 }}>
+          <Txt size={12.5} weight="600" tone="muted">With your next message</Txt>
+          <Txt size={13}>{tool.description}</Txt>
+        </View> : null}
+        <View style={[row, { justifyContent: 'flex-end' }]}>
+          <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1 }}>{problem || `${picked.length} selected`}</Txt>
+          <Button kind="primary" label="Use in next message" testID="library-use" disabled={!ready || Boolean(problem)}
+            onPress={() => { if (tool) onUse({ tool: tool.id, library: info.id, files: picked }) }} />
+        </View>
+      </View> : null}>
+      <View style={{ gap: 4 }}>
+        {info?.folder ? <Txt selectable size={13} tone="muted" testID="library-folder">{info.folder}</Txt> : null}
+        <View style={row}>
+          <Button kind="soft" label="Choose folder" testID="library-choose" disabled={Boolean(busy)} onPress={() => void chooseFolder()} />
+          <Button label="Show in Finder" testID="library-reveal" disabled={!ready} onPress={() => { if (info) void reveal(info.id) }} />
+          <Button label="Refresh" tone="muted" testID="library-refresh" disabled={Boolean(busy)} onPress={() => void refresh()} />
+        </View>
+      </View>
+      {error ? <Txt role="alert" testID="library-error" tone="accent">{error}</Txt> : null}
+      {busy || notice ? <Txt role="status" testID="library-status" size={13} tone="muted">{busy || notice}</Txt> : null}
+      {info && !info.available ? <Txt testID="library-unavailable">This folder isn’t available. Reconnect its drive and refresh, or choose another folder.</Txt> : null}
+
+      {info?.available ? <>
+        {tools.length ? <View role="radiogroup" aria-label="Tool" testID="library-tools" style={row}>
+          {tools.map(({ id, label }) => {
+            const selected = id === tool?.id
+            return <Pressable key={id} role="radio" aria-checked={selected} aria-label={label} testID={`library-tool-${id}`} disabled={!ready} onPress={() => setToolId(id)}
+              style={{ minHeight: 40, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: selected ? colors.accent : colors.line, backgroundColor: selected ? colors.soft : 'transparent' }}>
+              <Txt weight="500">{label}</Txt>
+            </Pressable>
+          })}
+        </View> : <Txt testID="library-no-tools" tone="muted">No tools are available for these files.</Txt>}
+
+        <DropZone disabled={!ready} onFiles={(files, folders) => void add(files, folders)} />
+
+        {info.files.length ? <View role="group" aria-label="Files" testID="library-files" style={{ gap: 2 }}>
+          {info.files.map((file) => {
+            const order = picked.findIndex(({ name }) => name === file.name) + 1
+            const blocked = order ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
+              : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
+                : tool && tool.limit > 1 && picked.length >= tool.limit ? `Limit of ${tool.limit} reached` : ''
+            return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Pressable role="checkbox" aria-checked={order > 0} aria-label={order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
+                testID={`library-file-${file.name}`} disabled={!ready || Boolean(blocked)} onPress={() => toggle(file)}
+                style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 11, backgroundColor: order ? colors.soft : 'transparent', opacity: blocked ? 0.5 : 1 }}>
+                <View style={{ width: 22, height: 22, borderRadius: 7, alignItems: 'center', justifyContent: 'center', borderWidth: order ? 0 : 1.5, borderColor: colors.muted, backgroundColor: order ? colors.hot : 'transparent' }}>
+                  {order ? <Txt size={12} weight="700" tone="onHot">{order}</Txt> : null}
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Txt numberOfLines={1}>{file.name}</Txt>
+                  {blocked ? <Txt size={12} tone="muted">{blocked}</Txt> : null}
+                </View>
+              </Pressable>
+              <Button label={`Show ${file.name} in Finder`} testID={`library-reveal-${file.name}`} disabled={!ready} onPress={() => void reveal(info.id, file.name)}>
+                <Txt size={13} tone="muted">Show</Txt>
+              </Button>
+            </View>
+          })}
+        </View> : <Txt testID="library-empty" tone="muted">No files in this folder yet.</Txt>}
+      </> : null}
+    </Sheet>
+  )
+}

@@ -1,8 +1,9 @@
-// Project files the owner can open in Finder: <root>/<project>/<filename>
+// Files the owner can open in Finder: <root>/<project>/<filename>, or <root>/<filename> in the bound library folder
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, rm } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { link, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
 import type { ProjectFile } from '../contracts/index.ts'
@@ -15,7 +16,7 @@ export class FileError extends Error {
   }
 }
 
-const MAX = { file: 512 * 1024 * 1024, text: 64 * 1024, files: 200, name: 200, report: 64 * 1024 }
+const MAX = { file: 512 * 1024 * 1024, libraryMedia: 8 * 1024 ** 3, text: 64 * 1024, files: 200, name: 200, report: 64 * 1024 }
 const PROBE_MS = 10_000
 const uuid = /^(?:[\p{L}\p{N} _-]{1,45} — )?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 const textTypes = new Set(['.txt', '.md', '.csv', '.tsv', '.json', '.srt', '.vtt'])
@@ -27,8 +28,11 @@ const mediaTypes: Record<string, string> = {
 
 export class ProjectFiles {
   private root: string
-  constructor(root: string) {
+  private identity?: string
+  /** With an identity from identify(), root is itself the only folder, addressed as '' and never created. */
+  constructor(root: string, identity?: string) {
     this.root = root
+    this.identity = identity
   }
 
   available() {
@@ -43,7 +47,7 @@ export class ProjectFiles {
       for (const name of (await readdir(folder)).sort()) {
         const kind = usable(name) && kindOf(name)
         const stat = kind && await inspect(join(folder, name))
-        if (kind && stat && stat.isFile()) files.push({ name, size: stat.size, kind })
+        if (kind && stat && stat.isFile()) files.push({ name, size: Number(stat.size), kind, ...this.revision(stat) })
       }
       return files
     } catch (error) {
@@ -53,30 +57,36 @@ export class ProjectFiles {
 
   async put(project: string, name: string, body: AsyncIterable<Uint8Array>): Promise<ProjectFile> {
     const { kind } = checked(name)
+    const limit = this.identity !== undefined && kind === 'media' ? MAX.libraryMedia : MAX.file
     let temporary: string | undefined
     try {
       const folder = await this.folder(project, true) as string
       const target = join(folder, name)
       if (await inspect(target)) throw taken()
-      if ((await this.list(project)).length >= MAX.files) throw new FileError(409, `A project can have at most ${MAX.files} files`)
+      if (this.identity === undefined && (await this.list(project)).length >= MAX.files) throw new FileError(409, `A project can have at most ${MAX.files} files`)
       temporary = join(folder, `.glyph-${randomUUID()}.tmp`)
       let size = 0
+      let revision: { revision?: string }
       const file = await open(temporary, 'wx', 0o600)
       try {
         await file.writeFile((async function* () {
           for await (const chunk of body) {
             size += chunk.byteLength
-            if (size > MAX.file) throw new FileError(413, 'Files can be at most 512 MiB')
+            if (size > limit) throw new FileError(413, `Files can be at most ${limit === MAX.file ? '512 MiB' : '8 GiB'}`)
             yield chunk
           }
         })())
         await file.sync()
+        revision = this.revision(await file.stat({ bigint: true }))
       } finally {
         await file.close()
       }
       // Unlike rename, link refuses an existing name, so a concurrent upload cannot be overwritten.
-      await link(temporary, target)
-      return { name, size, kind }
+      await link(temporary, target).catch(error => {
+        if (this.identity === undefined || error.code !== 'ENOTSUP') throw error
+        return claim(temporary!, target)
+      })
+      return { name, size, kind, ...revision }
     } catch (error) {
       throw (error as NodeJS.ErrnoException)?.code === 'EEXIST' ? taken() : explain(error)
     } finally {
@@ -133,7 +143,17 @@ export class ProjectFiles {
     }
   }
 
+  // Tells the owner's later edits apart. Projects keep their existing entries.
+  private revision(stat: BigIntStats): { revision?: string } {
+    return this.identity === undefined ? {} : { revision: `${stat.ino}-${stat.size}-${stat.mtimeNs}` }
+  }
+
   private async folder(project: string, create = false) {
+    if (this.identity !== undefined) {
+      if (project !== '') throw new FileError(400, 'Invalid folder')
+      if (await identify(this.root) !== this.identity) throw offline()
+      return this.root
+    }
     if (!uuid.test(project)) throw new FileError(400, 'Invalid project')
     const folder = join(this.root, project)
     for (const path of [this.root, folder]) {
@@ -168,6 +188,31 @@ export class ProjectFiles {
   }
 }
 
+/** Recognizes a folder across restarts and remounts. Device numbers are left out because drives reuse them. */
+export async function identify(folder: string): Promise<string> {
+  try {
+    const stat = await lstat(folder, { bigint: true })
+    if (!stat.isDirectory() || await realpath(folder) !== folder) throw offline()
+    // The top level of an exFAT or FAT drive has no creation date and looks the same on every drive.
+    if (stat.birthtimeNs <= 0n) throw new FileError(409, 'Choose a folder inside this drive, not the drive itself')
+    return `${stat.ino}-${stat.birthtimeNs}`
+  } catch (error) {
+    throw error instanceof FileError ? error : offline()
+  }
+}
+
+// exFAT and FAT drives have no links. Creating the name first still refuses an existing file.
+async function claim(temporary: string, target: string) {
+  await (await open(target, 'wx', 0o600)).close()
+  try {
+    await rename(temporary, target)
+  } catch (error) {
+    await rm(target, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+const offline = () => new FileError(409, 'The library folder is not available. Reconnect its drive or choose the folder again.')
 const taken = () => new FileError(409, 'A file with this name already exists')
 const missing = () => new FileError(404, 'This file does not exist')
 const irregular = () => new FileError(409, 'This is not a regular file')
@@ -175,9 +220,11 @@ const unreadable = () => new FileError(422, 'This file could not be read as vide
 
 // System errors can carry paths, so only our own messages pass through.
 const explain = (error: unknown) =>
-  error instanceof FileError ? error : new FileError(500, 'The project files could not be read or saved')
+  error instanceof FileError ? error
+    : (error as NodeJS.ErrnoException)?.code === 'ENOSPC' ? new FileError(507, 'There is not enough free space for this file')
+    : new FileError(500, 'The files could not be read or saved')
 
-const inspect = (path: string) => lstat(path).catch(error => {
+const inspect = (path: string) => lstat(path, { bigint: true }).catch(error => {
   if (error.code === 'ENOENT') return undefined
   throw error
 })

@@ -1,3 +1,7 @@
+import { Library } from './library.ts'
+import { FileError } from './files.ts'
+import { SpeechError } from './transcribe.ts'
+import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { modelId, providerFor, type TurnResult } from '../contracts/index.ts'
@@ -24,6 +28,7 @@ function codexEstimate(requested: string | undefined, result: TurnResult) {
 }
 
 export class Runtime implements Provider {
+  private library: Library
   private demo: FakeProvider
   private enabled: boolean
   private turns = new Map<string, { controller: AbortController; evidence: Evidence }>()
@@ -31,6 +36,7 @@ export class Runtime implements Provider {
   constructor(directory: string) {
     this.demo = new FakeProvider(join(directory, 'fake-provider.sqlite'))
     this.enabled = personal(directory)
+    this.library = new Library(directory, this.enabled)
   }
 
   launch(id: string, input: RunInput) {
@@ -42,11 +48,14 @@ export class Runtime implements Provider {
       turn.evidence = { state: 'failed', error: 'Live chat requires the installed Mac app and a confirmed request.' }
       return
     }
-    void runChat(provider, input.prompt, turn.controller.signal, modelId(input.model)).then(({ text, ...result }) => {
+    const ask = (extra = '') => runChat(provider, input.prompt! + (extra ? '\n\n' + extra : ''), turn.controller.signal, modelId(input.model))
+    const reply = input.action ? runTool(this.library, input.action, turn.controller.signal,
+      text => { turn.evidence = { state: 'running', text } }, ask) : ask()
+    void reply.then(({ text, ...result }) => {
       if (provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }
-    }, () => {
-      turn.evidence = { state: 'failed', error: 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
+    }, error => {
+      turn.evidence = { state: 'failed', error: error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
     })
   }
 

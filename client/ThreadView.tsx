@@ -24,10 +24,11 @@ type MessagesProps = {
   projectFor(message: Message): string | undefined
   onOpenProject(threadId: string): void
   /** An unknown outcome holds up the thread until it resolves or the person gives up on it. */
+  onReveal(library: string, name: string): void
   onCancel(message: Message): void
 }
 
-export function Messages({ messages, pending, agent, offline, empty, projectFor, onOpenProject, onCancel }: MessagesProps) {
+export function Messages({ messages, pending, agent, offline, empty, projectFor, onOpenProject, onCancel, onReveal }: MessagesProps) {
   const scroll = useRef<ScrollViewInstance>(null)
   const pinned = useRef(true)
 
@@ -54,7 +55,7 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           const result = message.result
           const status = message.status === 'unknown' && providerFor(message.model)
             ? 'Reply lost. This request may have used your allowance. Stop waiting to continue.'
-            : result?.error ?? statusText[message.status]
+            : result?.error ?? (message.status === 'running' && message.text && providerFor(message.model) ? '' : statusText[message.status])
           const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
           const observed = providerFor(message.model) ? result?.model ? 'Answered by ' + result.model : message.status === 'completed' ? 'Model unreported' : '' : 'simulated'
           const price = result?.apiUsd != null ? '~$' + result.apiUsd.toFixed(4) + ' API equivalent' : ''
@@ -62,6 +63,8 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
+              {result?.artifact ? <Button label="Show in Finder" tone="accent" testID="show-artifact"
+                onPress={() => onReveal(result.artifact!.library, result.artifact!.name)} /> : null}
               {action(message)}
             </Bubble>
           )

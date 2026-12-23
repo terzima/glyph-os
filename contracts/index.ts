@@ -3,7 +3,12 @@ export type ProviderId = typeof providers[number]
 export type Accounts = Record<ProviderId, 'connected' | 'missing' | 'signed-out' | 'unsupported' | 'disabled'>
 export const liveModels = { codex: 'Codex · ChatGPT', claude: 'Claude Code', google: 'Google · Antigravity' } as const
 export type HistoryMode = 'provider' | 'all' | 'fresh'
-export type ProjectFile = { name: string; size: number; kind: 'text' | 'media' }
+export type ToolRequest = { tool: string; library: string; files: { name: string; revision: string }[] }
+export type LibraryInfo = {
+  id: string; folder: string; available: boolean; files: ProjectFile[]
+  tools: { id: string; label: string; description: string; extensions: string[]; limit: number }[]
+}
+export type ProjectFile = { revision?: string; name: string; size: number; kind: 'text' | 'media' }
 export type Catalog = Record<ProviderId, string[]>
 export type Model = `${ProviderId}/${string}` | 'Claude · Opus' | 'Claude · Sonnet' | 'Codex · GPT' | typeof liveModels[ProviderId]
 export const models: Model[] = ['Claude · Opus', 'Claude · Sonnet', 'Codex · GPT', ...Object.values(liveModels)]
@@ -17,7 +22,7 @@ export function providerFor(model: Model) {
 }
 export const modelId = (model: Model) => model.split('/')[1]
 export const modelLabel = (model: Model) => modelId(model) ?? model
-export type TurnResult = { apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
+export type TurnResult = { artifact?: { library: string; name: string }; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export type Profile = {
   instructions: string
@@ -33,7 +38,7 @@ export type Message = { result?: TurnResult; id: string; threadId: string; role:
 export type Snapshot = { revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
 export type Command = { id: string } & (
   | { type: 'recover' }
-  | { type: 'send'; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
+  | { type: 'send'; action?: ToolRequest; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
   | { type: 'create'; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }
   | { type: 'profile'; agentId: string; version: string; name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }

@@ -109,6 +109,7 @@ fn show_error(app: &AppHandle, error: &str) {
 
 fn window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, url)
+        .disable_drag_drop_handler()
         .title("Glyph OS")
         .center()
         .background_color(Color(11, 16, 34, 255))

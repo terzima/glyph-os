@@ -26,7 +26,7 @@ export class Store {
   now: () => number
 
   profiles?: Profiles
-  private prompts = new Map<string, string>()
+  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action'>>()
 
   constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles) {
     this.profiles = profiles
@@ -129,10 +129,10 @@ export class Store {
       if (evidence.state === 'failed' || evidence.result) {
         const result = evidence.state === 'failed' ? { error: evidence.error } : evidence.result
         this.db.prepare('UPDATE messages SET result = ? WHERE id = ?').run(JSON.stringify(result), run.id)
-        if (evidence.state === 'failed') return this.settle(run, 'done', 'canceled', '')
+        if (evidence.state === 'failed' || result?.error) return this.settle(run, 'done', 'canceled', '')
       }
       if (evidence.state === 'completed') return this.settle(run, 'done', 'completed', evidence.text)
-      this.settle(run, 'attached', 'running', evidence.text.length > run.text.length ? evidence.text : run.text)
+      this.settle(run, 'attached', 'running', providerFor(run.model) || evidence.text.length > run.text.length ? evidence.text : run.text)
     })
   }
 
@@ -165,7 +165,7 @@ export class Store {
   }
 
   private input(run: Run): RunInput {
-    if (providerFor(run.model)) return { model: run.model, agent: null, messages: [], prompt: this.prompts.get(run.id) }
+    if (providerFor(run.model)) return { model: run.model, agent: null, messages: [], ...this.prompts.get(run.id) }
     const agent = this.db.prepare('SELECT a.name, a.role FROM threads t JOIN agents a ON a.id = t.agentId WHERE t.id = ?')
       .get(run.threadId) as { name: string; role: string } | undefined
     const messages = this.db.prepare(`SELECT role, text FROM messages
@@ -227,7 +227,7 @@ export class Store {
         this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
-        if (prompt) this.prompts.set(messageId, prompt)
+        if (prompt) this.prompts.set(messageId, { prompt, action: command.action })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
@@ -373,7 +373,14 @@ function parse(input: unknown): Command {
       if (fields.history !== undefined && fields.history !== 'all' && fields.history !== 'provider' && fields.history !== 'fresh') {
         throw new CommandError(400, 'Invalid history selection')
       }
-      return { id: id('id'), type, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
+      const action = fields.action as RunInput['action']
+      if (action !== undefined && (!action || !providerFor(model()) ||
+        typeof action.tool !== 'string' || typeof action.library !== 'string' ||
+        !Array.isArray(action.files) || !action.files.length || action.files.length > 16 ||
+        action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
+        throw new CommandError(400, 'Choose a live model and select files again.')
+      }
+      return { id: id('id'), type, action, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
     case 'profile':

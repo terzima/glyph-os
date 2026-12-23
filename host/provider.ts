@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Model, TurnResult } from '../contracts/index.ts'
+import type { Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
+  action?: ToolRequest
   prompt?: string
   model: Model
   agent: { name: string; role: string } | null

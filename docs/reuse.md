@@ -1,5 +1,7 @@
 # Reuse register
 
+The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed.
+
 No upstream application code has been adopted or vendored in the product repository. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.
 
 | Behavior | First candidate | Decision test |
@@ -8,7 +10,7 @@ No upstream application code has been adopted or vendored in the product reposit
 | Chat controls | Try [assistant-ui external store](https://www.assistant-ui.com/docs/runtimes/custom/external-store) with server-owned state. | Preserve streaming, draft recovery, local attachments, exact model choice and handoff without duplicating thread ownership. |
 | Markdown | Trial [CodeMirror](https://codemirror.net/) and [react-markdown](https://github.com/remarkjs/react-markdown) against a textarea and safe preview. | No incidental diff on frontmatter, lists, Unicode or tables. Reject unsafe links and raw active content. Recover drafts after conflicts. |
 | Video | Native playback over private ranged reads. Evaluate [Remotion Player](https://www.remotion.dev/docs/player/) only when composition previews are needed. | Real mobile seek, timestamp fidelity and playback of exported files. Verify composition parity and licensing separately. |
-| Provider protocol | Mac personal trial uses the unmodified Codex, Claude Code and optional Antigravity CLIs for one reviewed turn. Consider [Codex app-server](https://developers.openai.com/codex/app-server/) for tool approvals and resumable work. | Require account and billing verification, scoped tool approvals, cancel, reconnect, model and usage evidence, crash recovery and bounded retries. CLI fixtures and local status checks do not qualify live use. |
+| Provider protocol | Mac personal trial uses the unmodified Codex, Claude Code and optional Antigravity CLIs for one requested turn. Consider [Codex app-server](https://developers.openai.com/codex/app-server/) for tool approvals and resumable work. | Require account and billing verification, scoped tool approvals, cancel, reconnect, model and usage evidence, crash recovery and bounded retries. CLI fixtures and local status checks do not qualify live use. |
 | Agent setup and skills | Study [Paperclip](https://github.com/paperclipai/paperclip) AgentSkillsTab and compatible SKILL.md packaging. | Its UI references company APIs and query state. Prefer isolated utilities. Inventory existing skill owner and import mappings before creating another editable catalog. |
 | Durable jobs | SQLite outbox in the same transaction as the run. Revisit a queue only after a measured need. | No lost intent, duplicate launch or false certainty after restart. |
 | Testing | Playwright, Bombadil and [fast-check](https://fast-check.dev/) | Prove each catches a distinct failure. Reuse upstream runners, maintain local domain properties. |

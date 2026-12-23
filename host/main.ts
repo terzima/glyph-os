@@ -1,3 +1,5 @@
+import { Library } from './library.ts'
+import { tools } from './tools.ts'
 import { homedir } from 'node:os'
 import { FileError, ProjectFiles } from './files.ts'
 import { accounts, catalog, startLogin } from './accounts.ts'
@@ -23,6 +25,7 @@ mkdirSync(dataDirectory, { recursive: true })
 const webRoot = realpathSync(webDist)
 
 const projectsRoot = personal(dataDirectory) ? join(homedir(), 'Glyph OS', 'Projects') : join(dataDirectory, 'projects')
+const library = new Library(dataDirectory, personal(dataDirectory))
 const files = new ProjectFiles(projectsRoot)
 const MAX_BODY = 1024 * 1024
 const mime: Record<string, string> = {
@@ -94,12 +97,31 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   }
   const method = {
     '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
     '/api/files': 'GET', '/api/import': 'POST', '/api/inspect': 'POST',
   }[path]
   if (!method) return json(response, 404, { error: 'Not found' })
   if (request.method !== method) {
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
+  }
+  if (path.startsWith('/api/library')) {
+    const params = new URL(request.url!, origin).searchParams
+    const id = params.get('id') ?? ''
+    const name = params.get('name') ?? ''
+    try {
+      if (path === '/api/library') return json(response, 200, { ...await library.info(), tools: tools() })
+      if (path === '/api/library/import') {
+        request.setTimeout(600000)
+        return json(response, 200, await library.put(id, name, request))
+      }
+      if (path === '/api/library/choose') await library.choose()
+      else await library.reveal(id, name || undefined)
+      return json(response, 200, {})
+    } catch (error) {
+      if (error instanceof FileError) return json(response, error.status, { error: error.message })
+      throw error
+    }
   }
   if (path === '/api/models') return json(response, 200, await catalog(personal(dataDirectory)))
   if (path === '/api/files' || path === '/api/import' || path === '/api/inspect') {
