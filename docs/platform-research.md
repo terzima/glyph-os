@@ -2,7 +2,7 @@
 
 23 December 2026 · Research recommendation, pending qualification. Five Claude reviews covered extensions, remote hosts, storage, clients and an independent challenge to both proposed architectures. The architect checked selected source paths and local tooling. No application, provider or device benchmark was run.
 
-**Recommendation.** Ship one always-on TypeScript host and a replaceable web client. Start with one installation per business. Give the host a local database and a directory of immutable files. Serve the built client from the same origin. Keep durable work independent of tabs, requests and frontend framework lifecycles. Revisit the stack in [proposal 001](architecture.md) before assigning [F01](board.md).
+**Earlier recommendation. See [current direction](architecture.md).** Ship one always-on TypeScript host and a replaceable web client. Start with one installation per business. Give the host a local database and a directory of immutable files. Serve the built client from the same origin. Keep durable work independent of tabs, requests and frontend framework lifecycles. Revisit the stack in [proposal 001](architecture.md) before assigning [F01](board.md).
 
 The original proposal assumes Postgres, React, Fastify and a separate worker. The later microkernel idea assumes an SDK and a plugin ecosystem. Neither set of assumptions is required to prove that one person can move from a DM to a project and pick it up on another device.
 

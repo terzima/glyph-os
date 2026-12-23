@@ -17,9 +17,15 @@ These are assignment hypotheses. Compare accepted results, rework, elapsed time 
 
 1. Check the current board and baseline revision. Run the smallest existing smoke check. Record baseline failures. Architect assigns an outcome, owned files, forbidden effects, linked journeys, allowed dependencies and evidence. Give each concurrent writer a separate branch and checkout. Avoid overlapping files and shared DB state.
 2. For risky changes have a separate reviewer derive failure cases from the brief before seeing the solution. Implement one usable increment. Keep runtime validation at boundaries and domain decisions testable without browser, DB or provider.
-3. Show a failure before a fix, or deliberately break the promised behavior on a disposable copy. Restore it and run the mapped checks. Independent review starts from the brief and diff, verifies code and exercises the resulting application. A builder summary is a lead. A test that merely repeats a constant from production is weak evidence.
+3. For a defect or changed guarantee, show a failure before a fix, or deliberately break the promised behavior on a disposable copy. Restore it and run the mapped checks. Independent review starts from the brief and diff, verifies code and exercises the resulting application. A builder summary is a lead. A test that merely repeats a constant from production is weak evidence.
 4. The architect checks cited lines and results, adjudicates findings and updates the board. A fresh session receives the accepted revision, exact remaining delta, evidence, rejected paths and next test. Keep raw transcripts out.
 5. Report owner decisions with one recommendation, tradeoff and cost to reverse. Reserve human acceptance for the actual observed experience. No one gains deploy or merge authority by completing a brief.
+
+## Enforcement
+
+Today the pre-commit hook runs the [foundation checks](../README.md#check-this-checkout). Keep local checks offline. Comments, scope and test value belong in review. With the first application code add one repository command for type checking, lint and affected deterministic tests. Enforce forbidden imports in both directions between host and UI and keep rendering libraries out of shared logic. Prove each boundary with a forbidden import on a disposable copy. Run affected integration journeys before merge. Add CI when there is a remote. Never depend on a hook alone.
+
+Before a new tool runs, inspect its bootstrap and install behavior. The Tauri iOS experiment invoked Homebrew even with target installation skipped. For disposable trials use an isolated environment without host package-manager access or skip the mutating step and record the gap.
 
 ## Why these checks
 

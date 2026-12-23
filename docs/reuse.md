@@ -1,6 +1,6 @@
 # Reuse register
 
-No software has been adopted, vendored or installed. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.
+No upstream application code has been adopted or vendored in the product repository. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.
 
 | Behavior | First candidate | Decision test |
 | --- | --- | --- |
@@ -10,8 +10,17 @@ No software has been adopted, vendored or installed. Entries are research leads.
 | Video | Native playback over private ranged reads. Evaluate [Remotion Player](https://www.remotion.dev/docs/player/) only when composition previews are needed. | Real mobile seek, timestamp fidelity and playback of exported files. Verify composition parity and licensing separately. |
 | Provider protocol | Compare [official Codex app-server](https://developers.openai.com/codex/app-server/) with [T3 adapter](https://github.com/pingdotgg/t3code/blob/214f9a50535e1df9db641f13f71f8239c59ae17a/apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts). | T3 imports orchestration, managed runtime and usage machinery. Test normalized events, account isolation, restart, usage and model mismatch before extracting helpers. Verify Claude separately. |
 | Agent setup and skills | Study [Paperclip](https://github.com/paperclipai/paperclip) AgentSkillsTab and compatible SKILL.md packaging. | Its UI references company APIs and query state. Prefer isolated utilities. Inventory existing skill owner and import mappings before creating another editable catalog. |
-| Durable jobs | Compare [pg-boss](https://github.com/timgit/pg-boss) to an outbox with pinned Postgres. | Demonstrate atomic intent, retry fencing, migration and ambiguous launch recovery. |
+| Durable jobs | SQLite outbox in the same transaction as the run. Revisit a queue only after a measured need. | No lost intent, duplicate launch or false certainty after restart. |
 | Testing | Playwright, Bombadil and [fast-check](https://fast-check.dev/) | Prove each catches a distinct failure. Reuse upstream runners, maintain local domain properties. |
+
+## Build or borrow
+
+Prefer a supported package or service. Use a small adapter where it prevents vendor-specific behavior from spreading. Extract source only for an isolated, licensed unit with tests and a practical update path. Otherwise reuse the design and write the minimum Glyph-specific rule. Reject a dependency when its setup, upgrades and failure recovery cost more than the behavior it replaces.
+
+- **F01.** Own handoff semantics, selected context, permissions, revision references and operation IDs. Reuse platform controls and SQLite. A fake runtime exercises the same commands as a later real provider.
+- **Agent execution.** Compare the public [Paseo client 0.22.4](https://github.com/getpaseo/paseo/blob/a104cda3a9c2cc3885dcc842a060137929333e52/packages/client/package.json) plus daemon against one provider's native interface before writing a full adapter. Check cancel, reattach, ambiguous launch, permissions, model evidence and usage. The client declares Apache-2.0 and depends on Paseo protocol and relay packages. Assess the daemon separately. The [T3 runtime](https://github.com/pingdotgg/t3code/blob/9f25a242a26098cc7a69a983939773242b1d06ce/packages/client-runtime/package.json) is marked private and lists 14 internal dependencies. Treat it as a design reference. [Pi results](experiments.md) support testing Pi when same-session cross-provider switching matters. Verify auth and billing before live use.
+- **Shared brain.** Reuse the continuity pilot's method. A fresh task recovered seven constraints and the preferred, unapproved baseline from scoped records. The guard was offline. Recreate the case with synthetic data for J03 and J04. Keep decisions, sources, permissions and supersession authoritative in the host. Compare explicit links and text search with [Graphiti](https://github.com/getzep/graphiti) only when retrieval misses known information. Use identical cases with stale facts, revoked preferences and unrelated projects. Require zero scope leaks, measure recall, token cost and latency, and rebuild an index without losing decisions. No private pilot data in fixtures.
+- **Adoption rule.** For a trial record the specific code we avoid owning, new services required, failure when disconnected and the exit path. A candidate stays optional until it passes its relevant journey.
 
 ## Before adoption
 

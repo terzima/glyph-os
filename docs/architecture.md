@@ -1,12 +1,14 @@
-# Architecture proposal · 001
+# Current architecture direction
 
-Status: initial proposal. See [experiment findings](experiments.md) for the current stack recommendation, including SQLite in place of Postgres for F01. Product behaviors are in [PRODUCT.md](../PRODUCT.md). Record later material changes with reason, rejected alternative, data impact and rollback.
-
-See the [platform research](platform-research.md) for alternatives under evaluation. No stack has been adopted.
+**Proposed for F01.** The [board](board.md) controls scope. The [product contract](../PRODUCT.md) controls behavior. [Installed client trials](clients.md) supersede the browser-first proposal. No application stack is installed.
 
 ## One product, explicit owners
 
-Start with a pnpm TypeScript workspace, React/Vite web client, Fastify API, PostgreSQL with Drizzle migrations and a separate durable worker process. Prove tooling compatibility before pinning. The first deployment target is a private Mac Mini with external storage. Keep Linux viable through portable adapters and configuration. No service per feature.
+One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. Start with one process and a fake runtime. Add a separate process or database service only for a demonstrated need. Closing a client leaves accepted work running. A Linux server does not require a Linux desktop app.
+
+Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Persist pending commands on device before transmission. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
+
+Try Expo for native mobile and a shared Inbox through React Native Web inside Tauri on Mac. Use desktop-specific controls for rich editing. Put microphone, file and notification access behind narrow platform functions only when needed. Keep an independent fake host for UI tests. No framework types, database handles or provider session objects in workspace contracts.
 
 | Owner | Writes | Consumers use |
 | --- | --- | --- |
@@ -18,7 +20,7 @@ Start with a pnpm TypeScript workspace, React/Vite web client, Fastify API, Post
 | Knowledge | Evidence, scope, supersession, provenance | Filtered context with source references |
 | Automations | Schedules, pause state, occurrence IDs | Same dispatch commands as manual work |
 
-Domain functions receive immutable facts, clock values and IDs. Return transitions and intended effects. Application services validate inputs, authorize the actor and persist changes. Infrastructure implements ports. UI owns drafts and layout, observes server snapshots and sends commands. No provider or database imports in domain modules. Reject dependency cycles, cross-module private imports and browser imports of host code in CI, including a failing fixture for each rule.
+Domain functions receive immutable facts, clock values and IDs. Return transitions and intended effects. Application services validate inputs, authorize the actor and persist changes. Infrastructure implements ports. The client retains drafts independently of mounted views. UI owns layout, observes server snapshots and sends commands. No provider or database imports in domain modules. Reject dependency cycles, cross-module private imports and browser imports of host code in CI, including a failing fixture for each rule.
 
 ## Example · promote a conversation
 
@@ -35,15 +37,17 @@ Start with reviewed modules compiled into the app. Each declares a stable type, 
 
 Example: document view loads a revision and submits Markdown with expected base. Video view reads a permitted ranged stream and submits a timestamp against a revision. Both work full screen or beside chat. Neither module owns agent accounts. Disable one and its records, downloads and links remain accessible in the library. Invalid layout data resets the view only. Prove this with two real modules before publishing a plugin API.
 
+Before declaring a contract stable, run an unchanged consumer against a redesigned shell. Verify old IDs, outcomes, unsupported capability handling, removal and reinstall. Favor additive fields. For breaking changes document migration, compatibility period and data recovery. Framework-specific views can require porting. Keep the public surface small and promise compatibility only for tested contracts.
+
 Keep business configuration, media, personal identities, installed skills and secrets out of the redistributable core. Supply generic fixtures. A future owner should be able to choose modules and connect their own accounts without forking domain rules. Public release requires a license decision, privacy review and dependency notices.
 
 ## Execution and recovery
 
 Snapshot agent, skills, brief, baseline, selected context, harness, account, auth mode and requested model. Record observed model separately. Show mismatches or unknowns. Never switch billing silently. An adapter reports capabilities including cancellation and resume. Provider session IDs stay scoped to their account. An agent's skills confer no execution rights.
 
-Commit queued run and dispatch intent atomically. Use an outbox unless a queue proves equivalent on the chosen Postgres version. No external call in a transaction. Deduplicate registration and launch by scoped command ID. Fence late events by attempt. Distinguish queued, starting, running, succeeded, failed, canceled and reconciliation required. After a crash with uncertain launch, recover a receipt or show ambiguity. A missing lookup result, expired lease or dead worker alone cannot prove absence. Require a documented idempotency guarantee within its valid window or definitive absence with no delayed submission before retrying. Never blindly relaunch. Registering a file, completing execution and approving a revision are separate events.
+Commit queued run and dispatch intent atomically. Use the same SQLite transaction for the outbox. No external call in a transaction. Deduplicate registration and launch by scoped command ID. Fence late events by attempt. Distinguish queued, starting, running, succeeded, failed, canceled and reconciliation required. After a crash with uncertain launch, recover a receipt or show ambiguity. A missing lookup result, expired lease or dead worker alone cannot prove absence. Require a documented idempotency guarantee within its valid window or definitive absence with no delayed submission before retrying. Never blindly relaunch. Registering a file, completing execution and approving a revision are separate events.
 
-Use a searchable catalog with stable IDs, human-readable logical names, immutable storage keys and content fingerprints. Keep bytes outside Postgres. Start with local storage, test migration to object storage later. Authorize streaming and downloads by resource, never arbitrary paths. Back up catalog and bytes together and rehearse isolated restore. Exclude provider credentials.
+Use a searchable catalog with stable IDs, human-readable logical names, immutable storage keys and content fingerprints. Keep bytes outside the database. Start with local storage, test migration to object storage later. Authorize streaming and downloads by resource, never arbitrary paths. Back up catalog and bytes together and rehearse isolated restore. Exclude provider credentials.
 
 ## Shared knowledge
 

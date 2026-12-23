@@ -10,4 +10,11 @@ Read [the product contract](PRODUCT.md) and [current assignment](docs/board.md) 
 6. Protect existing journeys. Do not delete assertions, skip tests, relax timeouts or regenerate expectations to make a failure disappear. Explain any proposed change in behavior and obtain review.
 7. Return the diff scope, exact commands and results, missing evidence, remaining risks and next step. Distinguish observed results from proposals. Leave a clean handoff for a fresh session.
 
+## Keep changes small
+
+- Prefer precise names and direct control flow. Leave obvious code uncommented. Use a short comment for a surprising constraint, compatibility trap or reason a tempting simplification loses data. Preserve license notices. Keep long rationale in the relevant decision document.
+- Follow the existing path first. Introduce a helper when two callers need the same rule or an actual external boundary needs isolation. Avoid speculative configuration, wrappers and unrelated cleanup.
+- Identify one observable failure the change could cause. Use the cheapest existing check that catches it. Add coverage only for an uncovered risk. Avoid mirrored tests across layers, implementation snapshots and call-count assertions unless the count is the promise.
+- Run `node scripts/check.mjs` before handoff. Report changed behavior, checks actually run and any unverified path. Stop once the brief is met. Load evidence from older sessions only for an unresolved question.
+
 No application commands exist at foundation stage. Do not invent passing checks or infer permission to implement from a proposed assignment.

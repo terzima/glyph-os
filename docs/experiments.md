@@ -1,6 +1,6 @@
 # Five architecture experiments · 23 December 2026
 
-**Recommendation for F01 only.** One always-on Node/TypeScript host, a local SQLite file behind one writer thread, a React/Vite browser client and a deterministic fake adapter. Use configuration for branding and picker selection, a static list of reviewed views, and explicit host commands. Keep job execution independent of windows. No dedicated desktop installer, general plugin loader or live provider needed for F01.
+**Historical recommendation, superseded by [installed client trials](clients.md).** One always-on Node/TypeScript host, a local SQLite file behind one writer thread, a React/Vite browser client and a deterministic fake adapter. Use configuration for branding and picker selection, a static list of reviewed views, and explicit host commands. Keep job execution independent of windows. No dedicated desktop installer, general plugin loader or live provider needed for F01.
 
 These are isolated feasibility studies on one Apple M6 Mac with 16 GiB, Node 26.14.0 and Chrome 159. They do not establish production readiness. Claude Opus 5.6 agents built the comparisons. Raw evidence stays in the private experiment directory. The [earlier research](platform-research.md) explains the alternatives and the independent SQLite retest.
 

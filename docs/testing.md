@@ -13,9 +13,23 @@
 | J07 | Upgrade data, disable a workbench and corrupt its saved layout. Restore into an isolated host. | Library, projects and exact bytes survive. No dependence on temporary paths, provider secrets or optional view code. |
 | J08 | Pause a schedule, retry one occurrence and delegate two tasks. | No new scheduled start while paused. One receipt per occurrence. Sum distinct child usage once. Missing costs remain unknown. |
 
+## Choose the smallest useful test
+
+The register lists promises. It is not a quota of suites to run on every edit. Extend an existing scenario first. A new test must catch a named regression that the selected checks miss. [Test behavior](https://testing.googleblog.com/2013/08/testing-on-toilet-test-behavior-not.html) at its lowest reliable layer.
+
+| Change | Default evidence | Escalate when |
+| --- | --- | --- |
+| Prose or formatting | Foundation lint and inspect the diff | An executable example or configuration changed |
+| Local UI | Affected interaction or visual check | Focus, responsive layout or input crosses platforms |
+| Business rule | Focused transition or regression test | Persistence, authorization or concurrency owns the failure |
+| Storage, provider or contract | Real boundary with fake external effects | Repeat affected journeys and recovery cases for changed guarantees |
+| Release or broad migration | Protected journeys, migration and restore as applicable | Physical checks for device-specific promises |
+
+For F01 use one two-client handoff journey. Inject lost acknowledgements and stale worker events at the host where launch receipts are observable. Avoid a browser test for every retry permutation. Treat a single unnecessary second launch as failure even if the UI looks correct. Run model evaluations and Bombadil separately from commit checks. Retain useful minimized failures. Remove redundant coverage only with review and equivalent evidence.
+
 ## Test layers
 
-1. Fast checks on each change: types, runtime schemas, dependency graph and pure transition tests with injected time. Generate action sequences for cancellation, retry, concurrent edits and supersession. Keep a small reference model separate from production reducers.
+1. Available fast checks for affected code include types, runtime schemas, dependency graph and pure transition tests with injected time. Generate action sequences for cancellation, retry, concurrent edits and supersession. Keep a small reference model separate from production reducers.
 2. Real database integration (SQLite for the proposed F01): migrate empty and previous schemas, race commands, interrupt dispatch, rotate attempts and assert durable rows after restart. Use an isolated database, deterministic fake runtime and temporary artifact directory per suite. Fake modes include slow chunks, malformed input, duplicate events, lost acknowledgement, incompatible model and failure.
 3. [Playwright journeys](https://playwright.dev/docs/best-practices) exercise the running client, API, worker and database. Use accessible controls, isolated contexts and visible outcomes. Assert persisted state independently. Mock external services only. No fixed sleeps. Check Chromium and WebKit, narrow touch layout and desktop. Real phone dictation, backgrounding and media need physical acceptance.
 4. [Bombadil](https://antithesishq.github.io/bombadil/browser/1-introduction.html) explores unexpected action sequences. Use it alongside deterministic tests. A successful campaign cannot establish coverage on its own.
