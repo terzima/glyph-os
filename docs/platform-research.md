@@ -84,3 +84,28 @@ Extend J01/J02 with a commit between subscription and snapshot, stale and duplic
 ## Architect's conclusion
 
 Qualify one TypeScript host with SQLite, private HTTPS and a web client. Keep the original React/Vite baseline unless the bounded Svelte comparison demonstrates lower maintenance cost on the same journeys. Use a static app list and a replaceable picker. Delay a desktop wrapper, independent SDK and hosted relay. The first irreversible choices to avoid are plugin-owned records and provider sessions standing in for business identity.
+
+## Counterexamples from independent tools
+
+Judge options on owner effort, device coverage, new code and dependencies, data exposure, recovery and cost of removal. A tool's availability does not make its workflow a requirement. These are integration possibilities based on documentation and source, not verified interoperability.
+
+| Existing work | Smallest useful integration | Failure or removal test |
+| --- | --- | --- |
+| [LosslessCut](https://github.com/mifi/lossless-cut) video segments | Exchange a CSV alongside the exact video revision. Keep comments in Glyph. | Round-trip timestamps and labels against a known clip. Reject mismatched revisions. No promise of lossless project interchange. |
+| [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/blob/master/examples/cli/README.md) | A fixed host command takes one authorized clip and returns JSON or subtitles. Keep original media and transcripts independently. | Disable the executable. Old text remains readable. Benchmark latency separately before live dictation. |
+| [Paperless-ngx](https://github.com/paperless-ngx/paperless-ngx/blob/dev/docs/api.md) | Send a document to its API, retain the consumption task ID and check the result. Preserve a link to the external record. | Interrupt after upload. Resolve task state before resubmitting. Disconnection leaves a clearly unavailable reference. |
+| [Metabase](https://www.metabase.com/docs/latest/embedding/guest-embedding) | Link to a saved dashboard first. If in-app viewing matters, use supported embedding with server-issued, scoped tokens. | Expire access and remove the view. Keep the dashboard in Metabase. A link alone fails an in-app review requirement. |
+| [Excalidraw](https://github.com/excalidraw/excalidraw) | Store the editable scene and a rendered preview. Only load its React editor for in-place editing. | Removing the component must leave the scene exportable and the preview readable. Check linked assets. |
+| [Compainy](https://github.com/splch/compainy/tree/ed031384492fe32598606d408ef7f306e3b18d95) | Optional virtual model inside a trusted Pi installation. No dependency in generic chat or the shell. | Removing it hides the option and preserves receipts. Its public-session warning excludes private work by default. |
+
+Use the existing tool's boundary first. Add custom view code for real interaction needs. When external software owns the original, distinguish a pointer from a durable copy. Do not design a universal plugin loader to cover all six cases.
+
+### Runtime comparison
+
+Qualify one native path first, using [Codex app-server](https://developers.openai.com/codex/app-server/) over stdio as the baseline. Keep the business handoff independent of provider sessions. Native paths mean separate provider maintenance. [Pi RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md) becomes attractive if switching models or multiple adapters proves costly. Its [security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) requires explicit isolation. Verify [Pi sign-in support](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/subscriptions.md) and [Claude product authentication](https://code.claude.com/docs/en/legal-and-compliance) for the actual deployment. Developer subscriptions establish no runtime entitlement here. Stop on unsupported billing. Never automatically provision paid access.
+
+### Desktop comparison
+
+[AFFiNE's Electron entry point](https://github.com/toeverything/AFFiNE/blob/canary/packages/frontend/apps/electron/src/main/index.ts) makes both sides of the trade concrete. It coordinates recording, deep links and tray behavior alongside security restrictions, IPC handlers and an updater. A wrapper can be worth that work when system-wide capture saves owner attention. It does not solve mobile dictation or host uptime.
+
+Compare the same production client and remote host. Start with an actual daily task such as invoking a recording shortcut from another desktop app and returning to that app. Include notification navigation, large-file handoff and resuming from sleep. Record owner interactions, failed captures, package size, idle memory, time to usable input and platform-specific maintenance. If the browser meets the task, keep it. If it fails, compare Tauri and Electron on the failed task before choosing a wrapper. Keep the server usable after quitting either desktop app.
