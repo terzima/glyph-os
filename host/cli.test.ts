@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -174,4 +176,19 @@ test('cancellation stops a CLI that ignores SIGTERM, with its helpers', { timeou
   await sleep(100)
   assert.throws(() => process.kill(helper, 0), { code: 'ESRCH' })
   assert.ok(!existsSync(cwd))
+})
+
+test('losing the host stops the active CLI group', { timeout: 15000 }, async t => {
+  const cli = fake(t, 'codex', signedIn.codex, { hang: true })
+  const host = spawn(process.execPath, ['--input-type=module', '-e',
+    "import { runChat } from './host/cli.ts'; await runChat('codex', 'fixture', new AbortController().signal)"])
+  t.after(() => { if (host.exitCode === null && !host.signalCode) host.kill('SIGKILL') })
+  while (cli.calls().length < 2) await sleep(20, undefined, { signal: t.signal })
+  const { pid, helper, cwd } = cli.calls()[1]
+  const exit = once(host, 'exit')
+  host.kill('SIGKILL')
+  await exit
+  await sleep(300)
+  for (const id of [pid, helper]) assert.throws(() => process.kill(id, 0), { code: 'ESRCH' })
+  rmSync(cwd, { recursive: true, force: true })
 })

@@ -78,7 +78,7 @@ export class Store {
       const prior = this.db.prepare('SELECT hash, receipt FROM receipts WHERE commandId = ?').get(command.id) as
         { hash: string; receipt: string } | undefined
       if (prior) {
-        if (prior.hash !== hash) throw new CommandError(409, 'This command ID was already used for a different action')
+        if (command.type !== 'recover' && prior.hash !== hash) throw new CommandError(409, 'This command ID was already used for a different action')
         return JSON.parse(prior.receipt) as Receipt
       }
       const receipt = this.apply(command)
@@ -98,11 +98,14 @@ export class Store {
       }
       this.setPhase(run.id, 'done')
     }
-    for (const run of this.runs('attached', 'reconcile')) this.observe(run.id, this.lookup(run.id))
+    for (const run of this.runs('attached', 'reconcile')) {
+      if (run.phase !== 'reconcile' || !providerFor(run.model)) this.observe(run.id, this.lookup(run.id))
+    }
     for (const run of this.runs('queued')) this.launch(run)
 
     if (this.runs('attached').length) return 75
-    return this.runs('queued', 'reconcile', 'canceling').length ? 1000 : null
+    return this.runs('queued', 'reconcile', 'canceling').some(run =>
+      run.phase !== 'reconcile' || !providerFor(run.model)) ? 1000 : null
   }
 
   // The only path by which provider evidence changes a message. Late evidence for a settled run is dropped.
@@ -197,6 +200,9 @@ export class Store {
 
   private apply(command: Command): Receipt {
     switch (command.type) {
+      // Fence late delivery in the same transaction as the receipt lookup.
+      case 'recover':
+        return {}
       case 'send': {
         const thread = this.thread(command.threadId)
         let prompt
@@ -354,6 +360,8 @@ function parse(input: unknown): Command {
   }
   const type = fields.type as Command['type']
   switch (type) {
+    case 'recover':
+      return { id: id('id'), type }
     case 'send':
       return { id: id('id'), type, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':

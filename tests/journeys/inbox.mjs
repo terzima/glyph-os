@@ -155,9 +155,28 @@ test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 
   assert.match(preview, /Write in plain English/)
   assert.doesNotMatch(preview, /Private demo/)
   await assert.rejects(readFile(join(home, 'prompt')), { code: 'ENOENT' })
+  const liveRequest = page.waitForRequest(req => req.url().endsWith('/api/command') && req.postDataJSON().type === 'send')
   await ui('send-live').click()
+  const command = (await liveRequest).postDataJSON()
   await page.getByText('Synthetic CLI reply', { exact: true }).first().waitFor()
   const prompt = await readFile(join(home, 'prompt'), 'utf8')
   assert.ok(preview.includes(prompt))
   assert.equal((await state()).messages.find(m => m.text === 'Synthetic CLI reply').result.inputTokens, 42)
+
+  // Simulate an older client quitting with one lost receipt and one undelivered request.
+  const requests = []
+  page.on('request', req => {
+    if (req.url().endsWith('/api/command')) requests.push(req.postDataJSON())
+  })
+  await page.evaluate(command => {
+    for (const item of [command, { ...command, id: 'never-arrived', text: 'Review again' }]) {
+      localStorage.setItem('glyph.outbox.' + item.id, JSON.stringify({ command: item, createdAt: item.id === command.id ? 1 : 2 }))
+    }
+  }, command)
+  await page.reload()
+  await ui('project-' + command.threadId).click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=composer]')?.value === 'Review again')
+  assert.equal(requests.filter(r => r.type === 'send').length, 0)
+  assert.deepEqual(requests.filter(r => r.type === 'recover').map(r => r.id), [command.id, 'never-arrived'])
+  assert.equal((await state()).messages.filter(m => m.text === command.text).length, 1)
 })

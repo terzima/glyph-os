@@ -20,6 +20,7 @@ export type Thread = { id: string; title: string; kind: 'dm' | 'chat' | 'project
 export type Message = { result?: TurnResult; id: string; threadId: string; role: 'user' | 'assistant'; text: string; createdAt: number; model: Model; status: 'queued' | 'running' | 'completed' | 'canceled' | 'unknown' }
 export type Snapshot = { revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
 export type Command = { id: string } & (
+  | { type: 'recover' }
   | { type: 'send'; confirmedPrompt?: string; threadId: string; text: string; model: Model }
   | { type: 'create'; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }

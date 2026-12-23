@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 export type CliProvider = 'codex' | 'claude' | 'google'
@@ -78,6 +79,9 @@ async function run(file: string, args: string[], timeout: number, caller?: Abort
     return await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       // Its own process group, so stopping also reaches helpers the CLI started.
       const child = spawn(file, args, { cwd, env: environment(), detached: true })
+      const guard = input && child.pid ? spawn(process.execPath,
+        [fileURLToPath(new URL('./guard.ts', import.meta.url)), String(child.pid)],
+        { cwd, env: environment(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }) : undefined
       const output = { stdout: '', stderr: '' }
       let failure: unknown
       let force: NodeJS.Timeout | undefined
@@ -98,6 +102,10 @@ async function run(file: string, args: string[], timeout: number, caller?: Abort
           child.stderr.destroy()
         }, KILL_MS)
       }
+      guard?.on('error', stop)
+      guard?.on('exit', () => {
+        if (child.exitCode === null && !child.signalCode) stop(new Error('CLI supervisor stopped'))
+      })
       const abort = () => stop(signal.reason)
       for (const name of ['stdout', 'stderr'] as const) {
         child[name].setEncoding('utf8').on('data', (chunk: string) => {
@@ -110,6 +118,7 @@ async function run(file: string, args: string[], timeout: number, caller?: Abort
         clearTimeout(force)
         signal.removeEventListener('abort', abort)
         kill('SIGKILL')
+        guard?.kill()
         if (failure) reject(failure)
         else resolve({ code, ...output })
       })
@@ -117,7 +126,8 @@ async function run(file: string, args: string[], timeout: number, caller?: Abort
       // Aborted while the directory was being created: the listener would never fire.
       if (signal.aborted) abort()
       child.stdin.on('error', () => {}) // The CLI may exit before reading its input.
-      child.stdin.end(input)
+      if (guard) guard.once('message', () => { if (!signal.aborted) child.stdin.end(input) })
+      else child.stdin.end(input)
     })
   } finally {
     await rm(cwd, { recursive: true, force: true })

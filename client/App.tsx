@@ -180,6 +180,10 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   const subtitle = thread?.kind === 'dm' ? agent?.role : thread?.kind === 'project' ? `Project${agent ? ` with ${agent.name}` : ''}` : 'No agent'
   const replier = agent?.name ?? 'Glyph'
   const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
+  const reviewIssue = sheet?.kind !== 'review' ? null
+    : state.status !== 'live' ? 'Reconnect before sending.'
+    : key !== sheet.key || model !== sheet.model || sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages)
+      ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
   const editing = sheet?.kind === 'avatar' ? agents.find(({ id }) => id === sheet.agentId) : undefined
 
@@ -270,10 +274,11 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
       ) : null}
       {sheet?.kind === 'review' ? (
         <Sheet title={'Send to ' + sheet.model + '?'} testID="review-send" narrow={narrow} tall onClose={closeSheet}
-          footer={<Button label="Send live" kind="primary" testID="send-live"
-            disabled={state.status !== 'live' || key !== sheet.key || model !== sheet.model ||
-              sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages)}
-            onPress={() => { closeSheet(); void send(sheet.prompt) }} />}>
+          footer={<View style={{ padding: 12, gap: 8 }}>
+            {reviewIssue ? <Txt role="alert">{reviewIssue}</Txt> : null}
+            <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
+              onPress={() => { closeSheet(); void send(sheet.prompt) }} />
+          </View>}>
           <Txt tone="muted">This is the text Glyph will send through the local CLI. Your account’s usage limits and any extra usage settings apply.</Txt>
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
           <Txt selectable>{sheet.prompt}</Txt>

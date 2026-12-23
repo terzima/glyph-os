@@ -52,7 +52,9 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
         {messages.map((message) => {
           const mine = message.role === 'user'
           const result = message.result
-          const status = result?.error ?? statusText[message.status]
+          const status = message.status === 'unknown' && providerFor(message.model)
+            ? 'Reply lost. This request may have used your allowance. Stop waiting to continue.'
+            : result?.error ?? statusText[message.status]
           const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
           const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, providerFor(message.model) ? result?.model : 'simulated', usage, status].filter(Boolean).join(' · ')
           return (

@@ -1,3 +1,4 @@
+import { providerFor } from '../contracts'
 import type { Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
@@ -58,6 +59,9 @@ export function pendingSends(state: ClientState, threadId: string) {
   return state.outbox.filter(({ command }) => command.type === 'send' && command.threadId === threadId)
 }
 
+const live = (entry: Entry) => (entry.command.type === 'send' || entry.command.type === 'create') &&
+  Boolean(providerFor(entry.command.model))
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 // Commands in one lane are delivered in order. A stuck lane never blocks another.
@@ -70,6 +74,7 @@ export class GlyphClient {
   private state: ClientState = { snapshot: null, status: 'connecting', outbox: [], drafts: {}, notice: null }
   private listeners = new Set<() => void>()
   private waiters = new Map<string, { resolve(receipt: Receipt): void; reject(error: Error): void }>()
+  private fresh = new Set<string>()
   private inFlight = new Set<string>()
   private draftTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -97,6 +102,13 @@ export class GlyphClient {
         }
       }
     }
+    // A crash can leave both halves of a new chat in storage. Only the send owns recovery then.
+    const ids = new Set(this.state.outbox.map(entry => entry.command.id))
+    this.state.outbox = this.state.outbox.filter(entry => {
+      if (!entry.followUp || !ids.has(entry.followUp.id)) return true
+      store.remove(OUTBOX + entry.command.id)
+      return false
+    })
     this.state.outbox.sort((a, b) => a.createdAt - b.createdAt)
   }
 
@@ -190,8 +202,9 @@ export class GlyphClient {
 
   private enqueue(action: Action, extra: Pick<Entry, 'followUp' | 'seen'> = {}, id = this.newId()) {
     const entry: Entry = { command: { ...action, id } as Command, createdAt: Date.now(), ...extra }
-    // Saved before transmission so a reload retries the same ID and payload.
-    this.store.set(OUTBOX + id, JSON.stringify(entry))
+    // A review is valid for one immediate attempt. Persist only enough to recover a draft.
+    if (live(entry)) this.fresh.add(id)
+    this.store.set(OUTBOX + id, JSON.stringify(entry, (key, value) => key === 'confirmedPrompt' ? undefined : value))
     this.update({ outbox: [...this.state.outbox, entry] })
     this.pump()
     return id
@@ -213,8 +226,12 @@ export class GlyphClient {
     this.inFlight.add(id)
     for (let attempt = 0; this.started; attempt++) {
       try {
-        const body = JSON.stringify(entry.command)
-        this.accept(entry, (await this.request('/api/command', { method: 'POST', body })) as Receipt)
+        const recover = live(entry) && (!this.fresh.delete(id) || Date.now() - entry.createdAt > REQUEST_TIMEOUT)
+        const body = JSON.stringify(recover ? { type: 'recover', id } : entry.command)
+        const receipt = await this.request('/api/command', { method: 'POST', body }) as Receipt
+        if (recover && !receipt.threadId) {
+          this.reject(entry, new Rejected('Live request wasn’t sent. Review the restored draft before sending.'))
+        } else this.accept(entry, receipt, recover)
         break
       } catch (error) {
         if (error instanceof Unauthorized) {
@@ -234,12 +251,19 @@ export class GlyphClient {
     if (this.started) void this.refresh()
   }
 
-  private accept(entry: Entry, receipt: Receipt) {
+  private accept(entry: Entry, receipt: Receipt, recover: boolean) {
     const { id } = entry.command
     this.update({ outbox: this.state.outbox.map((e) => (e.command.id === id ? { ...e, receipt } : e)) })
     if (entry.command.type === 'create' && entry.followUp && receipt.threadId) {
       const { text, id: sendId } = entry.followUp
-      this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
+      if (recover || (live(entry) && Date.now() - entry.createdAt > REQUEST_TIMEOUT)) {
+        if (!this.state.outbox.some(other => other.command.id === sendId)) {
+          this.restoreText(receipt.threadId, text)
+          this.update({ notice: 'Chat created. Review the restored draft before sending.' })
+        }
+      } else {
+        this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
+      }
     }
     this.store.remove(OUTBOX + id)
   }

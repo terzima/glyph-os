@@ -231,3 +231,14 @@ test('a v1 upgrade retains drafts and leaves a restorable v1 snapshot', t => {
   assert.equal(backup.prepare('SELECT text FROM drafts').get()?.text, 'Unsaved plan')
   backup.close()
 })
+
+test('recover returns a committed receipt or prevents delayed delivery of that ID', t => {
+  const { store } = setup(t)
+  const send = { type: 'send', id: id(), threadId: 'dm-doug', text: 'Hi', model }
+  const receipt = store.execute(send)
+  assert.deepEqual(store.execute({ type: 'recover', id: send.id }), receipt)
+  const late = { ...send, id: id() }
+  assert.deepEqual(store.execute({ type: 'recover', id: late.id }), {})
+  assert.throws(() => store.execute(late), { status: 409 })
+  assert.equal(store.snapshot().messages.length, 2)
+})
