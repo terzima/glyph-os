@@ -5,6 +5,7 @@ A personal workspace where people can message their agents, turn selected conver
 **Foundation only.** There is no runnable app, automated check, provider connection or deployment yet. This repository is private. No distribution license has been selected.
 
 - [Product contract](PRODUCT.md) defines the experience and what can wait.
+- [Experiment findings](docs/experiments.md) give the current F01 recommendation and open risks.
 - [Platform research](docs/platform-research.md) compares smaller alternatives and defines the experiments needed to choose a stack.
 - [Architecture proposal](docs/architecture.md) explains what survives replacing a model, tool or workspace.
 - [Testing plan](docs/testing.md) maps promises to failures we intend to catch.

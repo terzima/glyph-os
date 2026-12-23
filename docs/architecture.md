@@ -1,6 +1,6 @@
 # Architecture proposal · 001
 
-Status: proposed for the first build. Product behaviors are in [PRODUCT.md](../PRODUCT.md). Record later material changes with reason, rejected alternative, data impact and rollback.
+Status: initial proposal. See [experiment findings](experiments.md) for the current stack recommendation, including SQLite in place of Postgres for F01. Product behaviors are in [PRODUCT.md](../PRODUCT.md). Record later material changes with reason, rejected alternative, data impact and rollback.
 
 See the [platform research](platform-research.md) for alternatives under evaluation. No stack has been adopted.
 
