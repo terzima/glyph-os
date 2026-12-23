@@ -15,6 +15,7 @@ Read [the product contract](PRODUCT.md) and [current assignment](docs/board.md) 
 - Prefer precise names and direct control flow. Leave obvious code uncommented. Use a short comment for a surprising constraint, compatibility trap or reason a tempting simplification loses data. Preserve license notices. Keep long rationale in the relevant decision document.
 - Follow the existing path first. Introduce a helper when two callers need the same rule or an actual external boundary needs isolation. Avoid speculative configuration, wrappers and unrelated cleanup.
 - Identify one observable failure the change could cause. Use the cheapest existing check that catches it. Add coverage only for an uncovered risk. Avoid mirrored tests across layers, implementation snapshots and call-count assertions unless the count is the promise.
+- Follow the [repository map](README.md#where-code-will-live). At [closeout](docs/workflow.md#retire-work-in-the-same-change), fold decisions into their owning guide, retire replaced paths and account for remaining temporary work.
 - Run `node scripts/check.mjs` before handoff. Report changed behavior, checks actually run and any unverified path. Stop once the brief is met. Load evidence from older sessions only for an unresolved question.
 
 No application commands exist at foundation stage. Do not invent passing checks or infer permission to implement from a proposed assignment.

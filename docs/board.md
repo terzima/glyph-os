@@ -1,11 +1,6 @@
 # Work board
 
-| ID | State | Scope |
-| --- | --- | --- |
-| F00 | Foundation checks ready | [Agent rules](../AGENTS.md), [workflow](workflow.md), journey register and local commit checks. No app yet. |
-| Q01 | Five disposable experiments completed | [Evidence and remaining gates](experiments.md). No production acceptance. |
-| Q02 | [Client trials](clients.md) reviewed | Combined shell and real device experience remain unverified. |
-| F01 | Proposed, unassigned | One durable Inbox-to-Work journey with synthetic data. |
+Foundation only. The [architecture](architecture.md) and [reuse register](reuse.md) own decisions. F01 is proposed and unassigned.
 
 ## F01 · First build brief
 

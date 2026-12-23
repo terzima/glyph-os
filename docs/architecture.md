@@ -1,6 +1,6 @@
 # Current architecture direction
 
-**Proposed for F01.** The [board](board.md) controls scope. The [product contract](../PRODUCT.md) controls behavior. [Installed client trials](clients.md) supersede the browser-first proposal. No application stack is installed.
+**Proposed for F01.** The [board](board.md) controls scope. The [product contract](../PRODUCT.md) controls behavior. Use the [repository map](../README.md#where-code-will-live) for file placement. No application stack is installed.
 
 ## One product, explicit owners
 
@@ -22,6 +22,12 @@ Try Expo for native mobile and a shared Inbox through React Native Web inside Ta
 
 Domain functions receive immutable facts, clock values and IDs. Return transitions and intended effects. Application services validate inputs, authorize the actor and persist changes. Infrastructure implements ports. The client retains drafts independently of mounted views. UI owns layout, observes server snapshots and sends commands. No provider or database imports in domain modules. Reject dependency cycles, cross-module private imports and browser imports of host code in CI, including a failing fixture for each rule.
 
+## Recovery across devices
+
+Use one connection owner per client. Subscribe before fetching an authorized snapshot. Refresh on foreground, a gap or an intervening update. Separate [resubscription from command retry](https://github.com/pingdotgg/t3code/blob/adf6f4d11ae2c6dfd182823dd9a4199c2464df2f/docs/internals/09_connection-runtime.md). Rotate the history ID after restoring a backup and pause dispatch until missing receipts are reconciled. Scope caches to the owner and history.
+
+A synthetic dropped reply produced one project with a stable ID and two with a new ID. A stale provider lookup also caused a duplicate launch. A single SQLite writer reduced measured draft p95 from over 220 ms to about 24 ms on one Mac. Repeat crash and restore tests on this writer before live use.
+
 ## Example · promote a conversation
 
 1. Preview a proposed project name, selected messages, artifact revisions and instructions. A suggestion creates no project. Decline stays in chat.
@@ -38,6 +44,8 @@ Start with reviewed modules compiled into the app. Each declares a stable type, 
 Example: document view loads a revision and submits Markdown with expected base. Video view reads a permitted ranged stream and submits a timestamp against a revision. Both work full screen or beside chat. Neither module owns agent accounts. Disable one and its records, downloads and links remain accessible in the library. Invalid layout data resets the view only. Prove this with two real modules before publishing a plugin API.
 
 Before declaring a contract stable, run an unchanged consumer against a redesigned shell. Verify old IDs, outcomes, unsupported capability handling, removal and reinstall. Favor additive fields. For breaking changes document migration, compatibility period and data recovery. Framework-specific views can require porting. Keep the public surface small and promise compatibility only for tested contracts.
+
+Two independently authored browser fixtures exercised the same frozen picker and review panel across a sidebar and a mobile tab bar with an open shadow root. Switching shells, omitting and restoring the view preserved selection and revision-specific notes. The test detected an incorrect selected model. This verifies a small trusted DOM contract with in-memory state only. Repeat against the actual installed app before publishing an API.
 
 Keep business configuration, media, personal identities, installed skills and secrets out of the redistributable core. Supply generic fixtures. A future owner should be able to choose modules and connect their own accounts without forking domain rules. Public release requires a license decision, privacy review and dependency notices.
 

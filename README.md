@@ -5,16 +5,30 @@ A personal workspace where people can message their agents, turn selected conver
 **Foundation only.** There is no runnable app, provider connection or deployment yet. This repository is private. No distribution license has been selected.
 
 - [Product contract](PRODUCT.md) defines the experience and what can wait.
-- [Current direction](docs/architecture.md) consolidates the [early experiments](docs/experiments.md) and [installed client trials](docs/clients.md).
-- [Platform research](docs/platform-research.md) compares smaller alternatives and defines the experiments needed to choose a stack.
+- [Architecture](docs/architecture.md) maps ownership, dependencies, recovery and workspace compatibility.
 - [Testing plan](docs/testing.md) maps promises to failures we intend to catch.
 - [Reuse decisions](docs/reuse.md) records candidates and the evidence required before adoption.
 - [Engineering workflow](docs/workflow.md) describes ownership, model selection and review.
 - [Work board](docs/board.md) is the current status and next proposed assignment.
 
+## Where code will live
+
+Create each directory with its first working feature. Keep related behavior and its tests together.
+
+| Location | Responsibility |
+| --- | --- |
+| `host/<feature>/` | Authorize commands, enforce business rules and persist outcomes. Keep database migrations under `host/migrations/`. |
+| `client/<feature>/` | Shared device behavior and screens. Keep rendering imports out of state and recovery logic. Platform-specific files live beside the feature. |
+| `contracts/` | Only records and messages exchanged across the host boundary. |
+| `desktop/` | Mac wrapper and operating system integration. |
+| `tests/journeys/` | Only tests spanning multiple features or processes. |
+| `scripts/` | Repeatable repository checks and supported tooling. |
+
+Give a new workspace one feature name across these locations. Keep private helpers local until a second consumer needs the same behavior. [Close out the work](docs/workflow.md#retire-work-in-the-same-change) before adding another plan or tool.
+
 ## Check this checkout
 
-Run `node scripts/check.mjs` with Node 26 from the repository root. It checks local Markdown file links and the journey register, including nonignored new files. It skips anchors and external URLs. Run `.githooks/pre-commit` for the staged snapshot and Git whitespace checks. These checks do not run the application.
+Run `node scripts/check.mjs` with Node 26 from the repository root. It checks local Markdown file links, the README index of guides under `docs/` and the journey register, including nonignored new files. It skips anchors and external URLs. Run `.githooks/pre-commit` for the staged snapshot and Git whitespace checks. These checks do not run the application.
 
 To enable automatic checks in a fresh clone, inspect `git config --get core.hooksPath` and existing hooks first. If unused, run `git config --local core.hooksPath .githooks`. To remove that setting, run `git config --local --unset core.hooksPath`. [Local Git hooks](https://git-scm.com/docs/githooks) can be bypassed. Repeat the checks in CI when a remote exists.
 

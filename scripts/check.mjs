@@ -35,6 +35,7 @@ if (staged) {
   }
 }
 
+const guides = new Set([...files.keys()].filter(path => /^docs\/.*\.md$/i.test(path)));
 const targets = new Set(['.', ...files.keys()]);
 for (const path of files.keys()) {
   for (let dir = posix.dirname(path); dir !== '.'; dir = posix.dirname(dir)) targets.add(dir);
@@ -63,9 +64,12 @@ for (const [path, read] of files) {
     if (!target) continue;
     const base = target.startsWith('/') ? '.' : posix.dirname(path);
     const resolved = posix.join(base, target).replace(/\/$/, '');
+    if (path === 'README.md') guides.delete(resolved);
     if (!targets.has(resolved)) errors.push(`${path}: missing link target ${raw}`);
   }
 }
+
+for (const path of guides) errors.push(`${path}: consolidate into an existing guide or link from README.md`);
 
 const readRequired = (path) => {
   const read = files.get(path);

@@ -21,6 +21,19 @@ These are assignment hypotheses. Compare accepted results, rework, elapsed time 
 4. The architect checks cited lines and results, adjudicates findings and updates the board. A fresh session receives the accepted revision, exact remaining delta, evidence, rejected paths and next test. Keep raw transcripts out.
 5. Report owner decisions with one recommendation, tradeoff and cost to reverse. Reserve human acceptance for the actual observed experience. No one gains deploy or merge authority by completing a brief.
 
+## Retire work in the same change
+
+The board holds active work and the next assignment. Use an issue or ignored `.local/` for temporary planning. When work closes, move the surviving rule, reason and condition for revisiting it into the relevant guide in the [repository map](../README.md). Remove the completed brief and superseded instructions. Git retains prior versions. A new guide needs a distinct recurring reader and an entry in the README.
+
+| Replacing | Closeout evidence |
+| --- | --- |
+| View, feature flag or compatibility path | Search imports, registrations, links, jobs, fixtures and dependencies. Exercise removal and an old saved reference. Keep the fallback for supported data. |
+| Test or viewer used for review | Keep a test for each distinct failure. Show its replacement catches that failure before retiring redundant cases with review. Keep a viewer only if a recurring task needs it. |
+| Trial, generated report or build | Preserve the decision and smallest reproduction for unresolved failures. Clean only disposable outputs created by this task after checking for active users. |
+| Temporary migration support | Record owner, removal trigger and verification on the board. Keep migrations needed by supported upgrades and restores. |
+
+Review the diff for leftovers before handoff. Report what was retired or why a temporary path remains. Never remove user files, saved work, other contributors' changes, legal notices or unique evidence as routine cleanup. A supported public contract needs a migration plan before retirement.
+
 ## Enforcement
 
 Today the pre-commit hook runs the [foundation checks](../README.md#check-this-checkout). Keep local checks offline. Comments, scope and test value belong in review. With the first application code add one repository command for type checking, lint and affected deterministic tests. Enforce forbidden imports in both directions between host and UI and keep rendering libraries out of shared logic. Prove each boundary with a forbidden import on a disposable copy. Run affected integration journeys before merge. Add CI when there is a remote. Never depend on a hook alone.
