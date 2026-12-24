@@ -10,4 +10,4 @@
 
 ## Remaining work
 
-Keep unsynced drafts recoverable after mobile termination. Establish bounded permissions, recovery and usage attribution before autonomous delegation or schedules. General tool installation, reference search across the Library, specialist workbenches and distribution remain open.
+Verify unsynced draft recovery after force-quit on hardware and remembered MacBook access across a Mini restart. Establish bounded permissions, recovery and usage attribution before autonomous delegation or schedules. General tool installation, content-based video search, specialist workbenches and distribution remain open.

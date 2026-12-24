@@ -1,7 +1,9 @@
+import { mcpTools, callMcpTool } from './mcp.ts'
 import { dictate } from './dictation.ts'
 import { speechAvailable, SpeechError } from './transcribe.ts'
+import { listSnapshots, readSnapshot, saveSnapshot } from './memory-snapshot.ts'
 import { exportMemory } from './memory-export.ts'
-import type { Memory } from '../contracts/index.ts'
+import type { Memory, Snapshot } from '../contracts/index.ts'
 import { Phones, PhoneError } from './phones.ts'
 import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
@@ -90,7 +92,7 @@ function startWriter(first: boolean) {
   return writer
 }
 
-function ask(request: { type:'memory'; query?:string; memoryId?:string } | { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
+function ask(request: { type:'memory-import'; revisions:Memory[]; plan?:string } | { type:'memory'; query?:string; memoryId?:string } | { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
   const id = ++seq
   return new Promise<Reply>(resolve => {
     pending.set(id, reply => {
@@ -142,7 +144,9 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   }
   if (remote) phones.track(auth, response)
   const method = {
+    '/api/mcp/list': 'POST', '/api/mcp/call': 'POST',
     '/api/speech': 'GET', '/api/dictate': 'POST', '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/memory/snapshot': 'POST', '/api/memory/snapshots': 'GET', '/api/memory/preview': 'GET', '/api/memory/restore': 'POST',
     '/api/memory/history': 'GET', '/api/memory/search': 'GET', '/api/memory/export': 'POST',
     '/api/paseo': 'GET', '/api/library/play': 'POST',
     '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
@@ -176,6 +180,26 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     const query = new URL(request.url!, origin).searchParams.get('q') ?? ''
     const reply = await ask({type:'memory', query:query.slice(0,500)})
     return json(response,reply.status,reply.body)
+  }
+  if (['/api/memory/snapshot', '/api/memory/snapshots', '/api/memory/preview', '/api/memory/restore'].includes(path)) {
+    const params = new URL(request.url!, origin).searchParams
+    try {
+      if (path === '/api/memory/snapshots') return json(response, 200, await listSnapshots(library))
+      if (path === '/api/memory/snapshot') {
+        const reply = await ask({ type: 'memory' })
+        if (reply.status !== 200) return json(response, reply.status, reply.body)
+        return json(response, 200, { path: await saveSnapshot(library, reply.body as Memory[]) })
+      }
+      const plan = params.get('plan') ?? ''
+      if (path === '/api/memory/restore' && !plan) return json(response, 400, { error: 'Preview the snapshot first.' })
+      const revisions = await readSnapshot(library, params.get('name') ?? '')
+      if (remote && !phones.authorized(auth)) return json(response, 401, {})
+      const reply = await ask({ type: 'memory-import', revisions, ...(path === '/api/memory/restore' ? { plan } : {}) })
+      return json(response, reply.status, reply.body)
+    } catch (error) {
+      if (error instanceof FileError) return json(response, error.status, { error: error.message })
+      throw error
+    }
   }
   if (path === '/api/memory/export') {
     const reply = await ask({type:'memory'})
@@ -244,7 +268,13 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   if (path === '/api/accounts') return json(response, 200, await accounts(personal(dataDirectory)))
   if (method === 'GET') {
     const reply = await ask({ type: 'state' })
-    return json(response, reply.status, reply.body)
+    if (reply.status !== 200) return json(response, reply.status, reply.body)
+    // File edits outside Glyph do not increment the database revision.
+    const body = JSON.stringify(reply.body)
+    const tag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
+    response.setHeader('ETag', tag)
+    if (request.headers['if-none-match'] === tag) return response.writeHead(304).end()
+    return response.writeHead(200, { 'Content-Type': 'application/json' }).end(body)
   }
   const chunks: Buffer[] = []
   let size = 0
@@ -268,6 +298,25 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     return await startLogin(id) ? json(response, 200, {}) : json(response, 409, { error: 'Could not open the provider in Terminal.' })
   }
   if (remote && !phones.authorized(auth)) return json(response, 401, {})
+  if (path === '/api/mcp/list' || path === '/api/mcp/call') {
+    const input = body as {threadId?:unknown; id?:unknown; args?:unknown} | null
+    const state = await ask({type:'state'})
+    if (state.status !== 200) return json(response,state.status,state.body)
+    const thread = (state.body as Snapshot).threads.find(t => t.id === input?.threadId)
+    if (!thread?.agentId || thread.work?.archived) return json(response,403,{error:'Choose an active agent conversation.'})
+    if (response.destroyed || (remote && !phones.authorized(auth))) return json(response,401,{})
+    const controller = new AbortController()
+    response.once('close', () => controller.abort())
+    try {
+      if (path === '/api/mcp/list') return json(response,200,await mcpTools(dataDirectory,thread.agentId,remote))
+      const text = await callMcpTool(dataDirectory,thread.agentId,input?.id,input?.args,controller.signal,remote)
+      return json(response,200,{text})
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof FileError) return json(response,error.status,{error:error.message})
+      return json(response,500,{error:'The tool could not complete the request.'})
+    }
+  }
   const reply = await ask({ type: 'command', body })
   json(response, reply.status, reply.body)
 }
@@ -304,6 +353,14 @@ async function handle(request: IncomingMessage, response: ServerResponse, remote
   response.setHeader('Referrer-Policy', 'no-referrer')
   response.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
   try {
+    if (remote && !phones.ready) return json(response, 503, { error: 'Private access is starting.' })
+    if (!['/api/import', '/api/library/import'].includes((request.url ?? '').split('?')[0])) {
+      const deadline = setTimeout(() => request.destroy(), 60000).unref()
+      const done = () => clearTimeout(deadline)
+      request.once('end', done)
+      request.once('close', done)
+      response.once('finish', done)
+    }
     // The Host check blocks DNS rebinding. Browsers omit Origin on same-origin GET.
     const from = request.headers.origin
     if (remote ? !phones.accepts(request.headers.host, from) : `http://${request.headers.host}` !== origin || (from !== undefined && from !== origin)) {
@@ -321,7 +378,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, remote
   }
 }
 
-const server = createServer((request, response) => handle(request, response, false))
+const server = createServer({ requestTimeout: 0, headersTimeout: 60000 }, (request, response) => handle(request, response, false))
 let remainingAttempts = 10
 server.on('error', (error: NodeJS.ErrnoException) => {
   if (stopping) return

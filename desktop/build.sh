@@ -22,7 +22,7 @@ done
   "$input/package.json" || die 'package.json needs "type": "module"'
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$here/target}
-(cd "$here" && cargo build --release --locked)
+(cd "$here" && cargo build --release --locked --bin glyph-os)
 
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -39,6 +39,18 @@ for dir in host contracts; do
   rsync -a --exclude='.*' --exclude=node_modules --exclude=data --exclude='*.test.ts' \
     --exclude='*.sqlite*' --exclude='*.log' "$input/$dir" "$resources/"
 done
+mcp='[name="@modelcontextprotocol/client"]'
+(cd "$input" && npm query "$mcp, $mcp *") | "$node" -e '
+  for (const { location } of JSON.parse(require("fs").readFileSync(0))) console.log(location)' > "$stage/modules"
+[ -s "$stage/modules" ] || die "run npm ci first"
+rsync -ar --files-from="$stage/modules" --exclude='*.map' --exclude='*.d.ts' --exclude='*.d.mts' --exclude='*.d.cts' "$input/" "$resources/"
+(
+  probe=$(mktemp -d)
+  trap 'rm -rf "$probe"' EXIT
+  cp -R "$resources/package.json" "$resources/node_modules" "$probe/"
+  cd "$probe"
+  "$node" --input-type=module -e 'await import("@modelcontextprotocol/client"); await import("@modelcontextprotocol/client/stdio")'
+)
 rsync -a --exclude=.DS_Store --exclude='*.map' "$input/dist/web/" "$resources/web/"
 
 for size in 16 32 128 256 512; do

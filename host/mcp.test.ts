@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { callMcpTool, mcpTools } from './mcp.ts'
+
+const signal = new AbortController().signal
+const SECRET = 'synthetic-secret-value'
+
+// A stand-in MCP server that speaks the real stdio protocol and logs what reached it.
+const server = `
+import { appendFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+const log = line => appendFileSync(process.argv[2], JSON.stringify(line) + '\\n')
+log({ pid: process.pid })
+const read = { annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }
+const text = text => ({ content: [{ type: 'text', text }] })
+const answers = {
+  day: ({ day }) => text('Events on ' + day),
+  leak: () => text('https://example.test/?key=' + process.env.TOKEN),
+  problem: () => ({ ...text('Unknown day for ' + process.env.TOKEN), isError: true }),
+  huge: () => text('x'.repeat(64001)),
+  picture: () => ({ content: [{ type: 'image', data: 'AA==', mimeType: 'image/png' }] }),
+  environment: () => text(Object.keys(process.env).join()),
+  crash: () => process.exit(3),
+  hang: () => undefined,
+}
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line)
+  const reply = result => result && console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  if (method === 'initialize') reply({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } })
+  if (method === 'tools/list') reply({ tools: [...Object.keys(answers).map(name => ({ name, ...read })), { ...read, name: 'write', annotations: {} }] })
+  if (method === 'tools/call') { log({ call: params }); reply(answers[params.name]?.(params.arguments) ?? (params.name === 'write' ? text('written') : undefined)) }
+}
+`
+
+function setup(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), 'glyph-mcp-test-'))
+  t.after(() => rmSync(folder, { recursive: true }))
+  const script = join(folder, 'server.mjs')
+  const log = join(folder, 'calls')
+  const file = join(folder, 'mcp.json')
+  writeFileSync(script, server)
+  const grant = (tool: string, more: object = {}) =>
+    ({ id: tool, agent: 'doug', label: 'Read ' + tool, tool, command: process.execPath, args: [script, log], env: { TOKEN: SECRET }, ...more })
+  const save = (...tools: object[]) => writeFileSync(file, JSON.stringify({ tools }), { mode: 0o600 })
+  const lines = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+  const alive = () => lines().filter(({ pid }) => {
+    try { return pid && process.kill(pid, 0) } catch { return false }
+  })
+  return { folder, file, grant, save, lines, alive, call: (id: unknown, args: unknown = {}, agent = 'doug', stop = signal) => callMcpTool(folder, agent, id, args, stop) }
+}
+
+test('J06: only the granted agent sees or runs a tool, once, with the reviewed arguments', async t => {
+  const { folder, grant, save, lines, alive, call } = setup(t)
+  assert.deepEqual(await mcpTools(folder, 'doug'), [])
+  save(grant('day', { example: { day: '2026-12-23' } }), grant('leak', { agent: 'lola' }))
+
+  assert.deepEqual(await mcpTools(folder, 'doug', true), [])
+  const shown = await mcpTools(folder, 'doug')
+  assert.deepEqual(shown, [{ id: 'day', label: 'Read day', tool: 'day', example: { day: '2026-12-23' } }])
+  assert.deepEqual(await mcpTools(folder, ''), [])
+  for (const [id, agent] of [['day', 'lola'], ['leak', 'doug'], ['hang', 'doug'], [undefined, 'doug']]) await assert.rejects(call(id, {}, agent), { status: 403 })
+  for (const args of [null, [], 'day']) await assert.rejects(call('day', args), { status: 400 })
+  await assert.rejects(call('day', { day: 'x'.repeat(16 * 1024) }), { status: 413 })
+  assert.deepEqual(lines(), [], 'a refused call started the server')
+
+  assert.equal(await call('day', { day: 'Friday' }), 'Events on Friday')
+  assert.deepEqual(lines().slice(1), [{ call: { name: 'day', arguments: { day: 'Friday' } } }])
+  assert.deepEqual(alive(), [])
+
+  save(grant('day', { agent: 'lola' }))
+  await assert.rejects(call('day'), { status: 403 }, 'a removed grant still worked')
+})
+
+test('J06: a paired device gets only tools the owner also allowed there', async t => {
+  const { folder, grant, save, lines } = setup(t)
+  save(grant('day'), grant('leak', { paired: true }))
+  assert.deepEqual((await mcpTools(folder, 'doug', true)).map(({ id }) => id), ['leak'])
+  assert.deepEqual(await mcpTools(folder, 'lola', true), [])
+  await assert.rejects(callMcpTool(folder, 'doug', 'day', {}, signal, true), { status: 403 })
+  assert.deepEqual(lines(), [])
+  assert.match(await callMcpTool(folder, 'doug', 'leak', {}, signal, true), /•••/)
+})
+
+test('a tool that is missing or not marked read-only is never called', async t => {
+  const { grant, save, lines, call } = setup(t)
+  save(grant('write'), grant('absent'))
+  await assert.rejects(call('write'), { status: 403 })
+  await assert.rejects(call('absent'), { status: 422 })
+  assert.equal(lines().some(line => line.call), false)
+})
+
+test('settings and secrets stay on the host', async t => {
+  const { grant, save, call } = setup(t)
+  process.env.GLYPH_SYNTHETIC = SECRET
+  t.after(() => { delete process.env.GLYPH_SYNTHETIC })
+  save(grant('leak'), grant('problem'), grant('environment'), grant('crash'), grant('broken', { command: '/nonexistent/' + SECRET }))
+  assert.equal(await call('leak'), 'https://example.test/?key=•••')
+  await assert.rejects(call('problem'), { status: 422, message: 'The tool reported a problem. Unknown day for •••' })
+  const names = await call('environment')
+  assert.match(names, /TOKEN/)
+  assert.doesNotMatch(names, /GLYPH_SYNTHETIC/)
+  for (const id of ['crash', 'broken']) await assert.rejects(call(id), { status: 422, message: /^The tool could not complete this request/ })
+})
+
+test('results without usable text are refused', async t => {
+  const { grant, save, call } = setup(t)
+  save(grant('huge'), grant('picture'))
+  await assert.rejects(call('huge'), { status: 422, message: /too long/ })
+  await assert.rejects(call('picture'), { status: 422, message: /no text/ })
+})
+
+test('one call runs at a time and stopping it ends the server', { timeout: 20_000 }, async t => {
+  const { grant, save, lines, alive, call } = setup(t)
+  save(grant('hang'), grant('day'))
+  const stop = new AbortController()
+  const running = assert.rejects(call('hang', {}, 'doug', stop.signal), { name: 'AbortError' })
+  while (!lines().some(line => line.call)) await sleep(20)
+  await assert.rejects(call('day'), { status: 409 })
+  stop.abort()
+  await running
+  assert.deepEqual(alive(), [])
+  assert.equal(await call('day', { day: 'Monday' }), 'Events on Monday')
+})
+
+test('an unsafe or mistyped settings file grants nothing', async t => {
+  const { folder, file, grant, save } = setup(t)
+  const refused = () => assert.rejects(mcpTools(folder, 'doug'), { status: 409 })
+  for (const bad of [{ agent: undefined }, { command: 'node' }, { agents: ['doug'] }, { args: 'x' }, { env: { TOKEN: 1 } }, { paired: 'yes' }]) {
+    save(grant('day', bad))
+    await refused()
+  }
+  save(grant('day'), grant('day', { agent: 'lola' }))
+  await refused()
+  writeFileSync(file, '{')
+  await refused()
+  save(grant('day'))
+  chmodSync(file, 0o644)
+  await refused()
+  chmodSync(file, 0o600)
+  assert.equal((await mcpTools(folder, 'doug')).length, 1)
+  renameSync(file, file + '.real')
+  symlinkSync(file + '.real', file)
+  await refused()
+})

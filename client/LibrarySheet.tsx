@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pressable, View } from 'react-native'
+import { Pressable, TextInput, View } from 'react-native'
 import type { LibraryInfo, ProjectFile, ToolRequest } from '../contracts'
 import { Interrupted, type GlyphClient } from './connection'
 import { nameIssue } from './DocumentEditor'
@@ -23,6 +23,9 @@ type Tool = LibraryInfo['tools'][number]
 // Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
 const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.name === 'Error' && failure.message ? failure.message : fallback
 const accepts = (tool: Tool, name: string) => tool.extensions.some((extension) => name.toLowerCase().endsWith(extension))
+const FILTER_FROM = 6
+const plain = (name: string) => name.normalize().toLowerCase()
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
 
 export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUse, onPlay }: Props) {
@@ -31,6 +34,11 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
   const [toolId, setToolId] = useState(selection?.tool)
   /** In the order chosen, which is the order the tool receives. */
   const [picked, setPicked] = useState(selection?.files ?? [])
+  /** Inspiration for a draft. Kept apart from picked so a reference is never sent as footage. */
+  const [examples, setExamples] = useState(selection?.references ?? [])
+  const revising = selection?.baseline
+  const [adding, setAdding] = useState<'clip' | 'reference'>(revising ? 'reference' : 'clip')
+  const [filter, setFilter] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -53,11 +61,14 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
     const next = await client.library()
     const sameLibrary = next.id === (info?.id ?? selection?.library)
     // A disconnected folder lists nothing. Keep the choices until it can be checked again.
-    const kept = !sameLibrary ? [] : !next.available ? picked
-      : picked.filter((pick) => next.files.some((file) => file.name === pick.name && file.revision === pick.revision))
-    const dropped = picked.filter((pick) => !kept.includes(pick))
+    const keep = (picks: typeof picked) => !sameLibrary ? [] : !next.available ? picks
+      : picks.filter((pick) => next.files.some((file) => file.name === pick.name && file.revision === pick.revision))
+    const kept = keep(picked)
+    const keptExamples = keep(examples)
+    const dropped = [...picked, ...examples].filter((pick) => !kept.includes(pick) && !keptExamples.includes(pick))
     setInfo(next)
     setPicked(kept)
+    setExamples(keptExamples)
     if (dropped.length) setNotice(`Changed or no longer in this library, so not selected: ${namesOf(dropped)}.`)
   }
   const refresh = () => run('Loading library…', 'Could not load the library. Try refreshing.', load)
@@ -137,18 +148,36 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
     if (picked) await send(picked)
   }
 
-  const tools = info?.tools.filter(t => !allowed || allowed.includes(t.id)) ?? []
+  const tools = info?.tools.filter(t => (!allowed || allowed.includes(t.id)) && (!revising || t.id === selection.tool)) ?? []
   const tool = tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
-  const unsupported = tool ? picked.filter(({ name }) => !accepts(tool, name)) : []
+  const drafting = tool?.id === 'cut'
+  const references = drafting ? examples : []
+  const total = picked.length + references.length
+  const unsupported = tool ? [...picked, ...references].filter(({ name }) => !accepts(tool, name)) : []
   const problem = !tool ? 'Choose a tool.'
-    : !picked.length ? 'Choose at least one file.'
+    : revising && !same(picked, selection.files) ? 'This draft’s source footage changed, so it can’t be revised. Close Library and remove the revision to start again.'
+    : !picked.length ? drafting ? 'Choose at least one clip to edit.' : 'Choose at least one file.'
       : unsupported.length ? `${tool.label} can’t use ${namesOf(unsupported)}.`
-        : picked.length > tool.limit ? `${tool.label} takes up to ${tool.limit} ${tool.limit === 1 ? 'file' : 'files'}.` : ''
+        : total > tool.limit ? `${tool.label} takes up to ${tool.limit} ${tool.limit === 1 ? 'file' : 'files'}${drafting ? ', counting references' : ''}.` : ''
 
   const toggle = ({ name, revision }: ProjectFile) => {
     if (picked.some((pick) => pick.name === name)) setPicked(picked.filter((pick) => pick.name !== name))
+    else if (references.some((pick) => pick.name === name)) setExamples(references.filter((pick) => pick.name !== name))
+    else if (revision && drafting && adding === 'reference') setExamples([...references, { name, revision }])
     else if (revision) setPicked(tool?.limit === 1 ? [{ name, revision }] : [...picked, { name, revision }])
   }
+
+  const summary = !drafting ? `${picked.length} selected`
+    : `${picked.length} ${picked.length === 1 ? 'clip' : 'clips'} to edit: ${namesOf(picked)}`
+      + (references.length ? `\n${references.length} for reference only: ${namesOf(references)}` : '')
+  // Sharing was agreed for one exact selection, so any change asks again.
+  const unchanged = tool?.id === selection?.tool && info?.id === selection?.library && same(picked, selection?.files) && same(references, selection?.references ?? [])
+  const sharing = !drafting ? '' : !selection?.visuals ? 'Still frames: not shared. Direct Codex can turn this on beside your message.'
+    : unchanged ? `Still frames: shared with Codex from ${references.length ? 'clips and references' : 'clips'}.`
+      : 'Still frames: sharing turns off because the selection changed. Turn it on again beside your message.'
+  const files = info?.files ?? []
+  const filterable = files.length >= FILTER_FROM
+  const visible = filterable ? files.filter(({ name }) => plain(name).includes(plain(filter.trim()))) : files
 
   const ready = Boolean(info?.available) && !busy
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
@@ -159,11 +188,16 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
         {tool ? <View testID="library-disclosure" style={{ gap: 2 }}>
           <Txt size={12.5} weight="600" tone="muted">With your next message</Txt>
           <Txt size={13}>{tool.description}</Txt>
+          {sharing ? <Txt size={13} testID="library-sharing">{sharing}</Txt> : null}
         </View> : null}
         <View style={[row, { justifyContent: 'flex-end' }]}>
-          <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1 }}>{problem || `${picked.length} selected`}</Txt>
+          <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1 }}>{problem || summary}</Txt>
           <Button kind="primary" label="Use in next message" testID="library-use" disabled={!ready || Boolean(problem)}
-            onPress={() => { if (tool) onUse({ tool: tool.id, library: info.id, files: picked }) }} />
+            onPress={() => { if (tool) onUse({
+              tool: tool.id, library: info.id, files: picked,
+              ...(references.length ? { references } : {}), ...(revising ? { baseline: revising } : {}),
+              ...(unchanged && selection?.visuals ? { visuals: true } : {}),
+            }) }} />
         </View>
       </View> : null}>
       <View style={{ gap: 4 }}>
@@ -203,22 +237,40 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
           <Txt size={13} tone="muted">One file at a time. Keep Glyph open until it finishes.</Txt>
         </View> : <DropZone disabled={!ready} onFiles={(files, folders) => void add(files, folders)} />}
 
-        {info.files.length ? <View role="group" aria-label="Files" testID="library-files" style={{ gap: 2 }}>
-          {info.files.map((file) => {
+        {revising ? <Txt testID="library-revising">Revising {revising.name}. It keeps the same source footage. You can change the references.</Txt>
+          : drafting ? <View role="radiogroup" aria-label="Choose files as" testID="library-roles" style={row}>
+            {([['clip', 'Clips to edit'], ['reference', 'References']] as const).map(([id, label]) => {
+              const selected = id === adding
+              return <Pressable key={id} role="radio" aria-checked={selected} aria-label={label} testID={`library-role-${id}`} disabled={!ready} onPress={() => setAdding(id)}
+                style={{ minHeight: 40, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: selected ? colors.accent : colors.line, backgroundColor: selected ? colors.soft : 'transparent' }}>
+                <Txt weight="500">{label}</Txt>
+              </Pressable>
+            })}
+          </View> : null}
+        {drafting && adding === 'reference' ? <Txt size={13} tone="muted">References show the style you want. Their footage is never used in the edit.</Txt> : null}
+        {filterable ? <TextInput aria-label="Filter files by name" testID="library-filter" placeholder="Filter by name" placeholderTextColor={colors.muted} value={filter} onChangeText={setFilter}
+          style={{ minHeight: 42, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base, color: colors.ink, fontSize: 16 }} /> : null}
+        {files.length && !visible.length ? <Txt role="status" testID="library-no-match" tone="muted">No files match that name.</Txt> : null}
+
+        {files.length ? <View role="group" aria-label="Files" testID="library-files" style={{ gap: 2 }}>
+          {visible.map((file) => {
             const order = picked.findIndex(({ name }) => name === file.name) + 1
-            const blocked = order ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
+            const reference = references.findIndex(({ name }) => name === file.name) + 1
+            const mark = order ? String(order) : reference ? `R${reference}` : ''
+            const role = reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
+            const blocked = mark ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
               : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
-                : tool && tool.limit > 1 && picked.length >= tool.limit ? `Limit of ${tool.limit} reached` : ''
+                : tool && tool.limit > 1 && total >= tool.limit ? `Limit of ${tool.limit} reached` : ''
             return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Pressable role="checkbox" aria-checked={order > 0} aria-label={order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
-                testID={`library-file-${file.name}`} disabled={!ready || Boolean(blocked)} onPress={() => toggle(file)}
-                style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 11, backgroundColor: order ? colors.soft : 'transparent', opacity: blocked ? 0.5 : 1 }}>
-                <View style={{ width: 22, height: 22, borderRadius: 7, alignItems: 'center', justifyContent: 'center', borderWidth: order ? 0 : 1.5, borderColor: colors.muted, backgroundColor: order ? colors.hot : 'transparent' }}>
-                  {order ? <Txt size={12} weight="700" tone="onHot">{order}</Txt> : null}
+              <Pressable role="checkbox" aria-checked={Boolean(mark)} aria-label={reference ? `${file.name}, reference ${reference}` : order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
+                testID={`library-file-${file.name}`} disabled={!ready || Boolean(blocked) || Boolean(order && revising)} onPress={() => toggle(file)}
+                style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 11, backgroundColor: mark ? colors.soft : 'transparent', opacity: blocked ? 0.5 : 1 }}>
+                <View style={{ width: 22, height: 22, borderRadius: 7, alignItems: 'center', justifyContent: 'center', borderWidth: mark ? 0 : 1.5, borderColor: colors.muted, backgroundColor: mark ? colors.hot : 'transparent' }}>
+                  {mark ? <Txt size={12} weight="700" tone="onHot">{mark}</Txt> : null}
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Txt numberOfLines={1}>{file.name}</Txt>
-                  {blocked ? <Txt size={12} tone="muted">{blocked}</Txt> : null}
+                  {blocked || role ? <Txt size={12} tone="muted">{blocked || role}</Txt> : null}
                 </View>
               </Pressable>
               {file.revision && /\.(mp4|mov|webm|m4v)$/i.test(file.name)

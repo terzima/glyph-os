@@ -29,6 +29,8 @@ export async function restore(): Promise<Host | null> {
 }
 
 export async function forget(): Promise<void> {
+  // Glyph Remote on Mac holds the saved access. It clears that and replaces this window.
+  if ('__GLYPH_REMOTE__' in window) window.location.assign('glyph-remote:forget')
   try {
     window.sessionStorage.removeItem(KEY)
   } catch {

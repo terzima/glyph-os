@@ -19,7 +19,7 @@ Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/
 2. Expand a connected provider under **Model & usage**. Choose a specific model, enter an ID, or use the provider default. The last sent selection persists per thread. Send directly or use **Context** to review the chat text and change history for one send. History defaults to the same engine and provider, even when you switch models. **None** omits previous exchanges. **All connections** includes recent live exchanges across engines and providers for this request. Demo exchanges and other threads stay out. A selected project brief is always included. The CLI may add its own instructions. Only enter information you want that provider to handle.
 3. Open **Settings** to change the local workspace name or **Add agent** to create a new profile and conversation. Click the agent avatar to edit the profile. Each agent lives in `~/Glyph OS/Agents/<id>/` with `agent.json`, `AGENTS.md` and `skills/<id>/SKILL.md`. Edit those files directly or copy the folder to another tool. For example, run `cd "$HOME/Glyph OS/Agents/doug" && codex` to use that directory’s instructions. Other tools may need a mapping for skills or metadata. Files in `automations/` are listed only. Back up the folders separately.
 4. Choose **Start project** in the conversation header. Select the messages you want, edit the brief, and accept. Creating a project sends nothing. Open the project and send a follow-up to work on the brief.
-5. Open **Files** in a project. Choose **New script** or edit an existing Markdown document. Saving an edit creates a new version. Import text or subtitles up to 64 KiB or a recording up to 512 MiB. **Details** uses local FFprobe to inspect technical properties only. Review the result and insert it into a draft if useful. **Save a reply** creates a new Markdown file. Files live in `~/Glyph OS/Projects/` under the project title and ID. Back up this folder separately. Keep the folder name intact.
+5. Open **Files** in a project. Choose **New script** or edit an existing Markdown document. Saving an edit creates a new version. After a restart, reopen the same file or New script to recover local text on the host or a paired native device. Import text or subtitles up to 64 KiB or a recording up to 512 MiB. **Details** uses local FFprobe to inspect technical properties only. Review the result and insert it into a draft if useful. **Save a reply** creates a new Markdown file. Files live in `~/Glyph OS/Projects/` under the project title and ID. Back up this folder separately. Keep the folder name intact.
 
 6. Open **Library** in any conversation. **Choose folder** binds an existing folder on this Mac or a mounted drive. The default is `~/Glyph OS/Library`. Switching folders leaves files in place. Add files by dropping them into Library, choosing them in Finder, or placing them directly in that folder and pressing **Refresh**. Only supported files at the top level appear. Imports copy files and refuse duplicate names. The media upload limit is 8 GiB per file.
 7. Pick **Read documents** or **Make a draft**, select inputs in order and choose **Use in next message**. Send directions to a live model. Documents include their names and text. Video sends format, timings and available speech, including matching subtitle text. With direct Codex you can enable **Share sample frames with Codex** for one cut. Up to 24 still images go to OpenAI. The full video and its audio stay local. Fast action between samples can be missed. The selection clears on send. Previous replies may still be in conversation history.
@@ -45,14 +45,18 @@ For a Mac that stays awake and logged in, put the built app in Applications, qui
 
 1. Keep the Mac awake with Glyph running. Connect both devices to the same trusted [Tailscale network](https://tailscale.com/kb/1312/serve). Private HTTPS must already be available and port 9443 unused. No public Funnel is required.
 2. In Mac **Settings → Phone access**, choose **Enable and pair**. Scan the QR code with your phone camera and tap **Connect** in the browser. An installed native client accepts the full link instead. Each link expires after two minutes or one use. Creating a new link replaces the previous invitation.
-3. Open an agent from Chats. Both devices work against the same host. Sign-ins, choosing the Library folder and Finder stay on the Mac. In the native app, add one file or video at a time from Files or Photos. Keep the app open until the transfer finishes. Check for a completed import before retrying after an interruption. Unsynced phone edits and sends are memory-only. Wait for confirmation before closing.
-4. Use **Turn off and revoke all** on the Mac to end all phone access, including outstanding invitations. For individual devices use their revoke control. A remembered device can reconnect after the host restarts. Disconnecting from a phone while offline clears that device’s saved access only. Already dispatched work can finish.
+3. Open an agent from Chats. Both devices work against the same host. Sign-ins, choosing the Library folder and Finder stay on the Mac. In the native app, add one file or video at a time from Files or Photos. Keep the app open until the transfer finishes. Check for a completed import before retrying after an interruption. With a saved pairing, the native app offers unsynced text for review after restart. It never resends it automatically. Files can be included in device backups. Storage failures and closing browser tabs can lose drafts. Wait for confirmation before closing.
+4. Use **Turn off and revoke all** on the Mac to end all phone access, including outstanding invitations. For individual devices use their revoke control. A remembered device can reconnect after the host restarts. Disconnecting from a phone while offline clears that device’s saved access and local drafts only. Already dispatched work can finish.
 
 Treat the link like a password. A paired device acts as the owner and can read private history, change agents, use tools and incur provider charges. Pair only your own devices. Browser sessions last for that tab. Native credentials use device storage. Access is temporary unless you use **Pair and remember** and paste the link into an installed app. This also enables private access on subsequent host starts. If revocation fails to save, retry before restarting the host.
 
-For an iPhone or iPad development build, use a Mac with full Xcode, CocoaPods and a signing team. Run `npm ci --ignore-scripts` and `npx expo run:ios --device`. Android development requires its local SDK and `npx expo run:android --device`. Generated projects are disposable. Native bundles alone cannot be installed.
+For a standalone iPhone or iPad build, use a Mac with Node 26, full Xcode, CocoaPods and a signing team. In the source folder run `npm ci --ignore-scripts`, then `bash scripts/ios-release.sh check` and `bash scripts/ios-release.sh prepare`. Follow the printed steps to select a team in Xcode and install a Release build on each connected device. Android development requires its local SDK and `npx expo run:android --device`. Generated projects are disposable. Native bundles alone cannot be installed.
 
 Native development uses Expo. With the appropriate local SDK and signing setup, run `npx expo run:ios --device` or `npx expo run:android --device` in a development checkout. Generated projects and exported bundles alone do not install the app.
+
+### Connect a MacBook
+
+Use **Glyph Remote.app** on an Apple silicon MacBook. Build it with `bash desktop/build-remote.sh` or copy the ad hoc signed app from the Mini. On the Mini enable phone access, choose **Pair and remember** and paste the fresh link into Remote. It uses the Mini’s workspace and login Keychain on the MacBook. Close the window to hide it. Quitting can lose unconfirmed text. To remove access, revoke the MacBook on the Mini.
 
 ### Shared memory
 
@@ -60,13 +64,25 @@ Open **Memory** in a conversation. Add a note directly or select a reply, trim i
 
 **Edit → Earlier versions** lets you reuse old text while keeping the current scope and status. Revoking an entry stops automatic inclusion. History replay stops at an exchange that relied on a now-excluded revision. Existing chats, briefs and copies already sent to providers remain intact. Paired devices have owner access to search entries across scopes, including revoked ones.
 
-Choose a Library folder on the Mac, then use **Memory → Export all versions** to write a new Markdown archive under `Brain/`. It includes proposed and revoked versions too. The host keeps the working records in SQLite. The export is a snapshot with no automatic sync or import.
+Choose a Library folder on the Mac, then use **Memory → Export all versions** to write a new Markdown archive under `Brain/`. It includes proposed and revoked versions too. The host keeps the working records in SQLite. The export is for reading. For transfer use **Save snapshot**, copy the unedited `Memory-snapshot-*.md` to the destination Library’s `Brain/` folder, then **Restore snapshot** and review the preview. Existing conflicts and missing targets are protected. Notes tied to absent replies, agents or projects may be blocked. This transfers memory only. No automatic sync runs.
 
 ### Bring an agent from another workspace
 
 In **Settings → Import agent folder**, choose a trusted directory with a top-level `AGENTS.md`. Review the instructions, name, role and individual skills, then import. Glyph copies only the reviewed instructions, name, role, emoji and selected `skills/<id>/SKILL.md` texts. The original stays in place. Referenced scripts, other settings, automation files and credentials in unrelated fields are skipped. Check the text itself for secrets and unexpected instructions. Every selected skill goes into this agent’s live prompts.
 
 Open the agent’s avatar → **Tools**. New and imported agents start with Library tools off. Enable each tool separately. Changes take effect immediately across that agent’s chats and projects. Existing agents retain their previous tools on upgrade. Each request still requires choosing files. These controls govern Glyph Library actions only. They cannot restrict provider software or revoke information previously shared.
+
+### Agent tools and preferences
+
+Set default and consultation models in the agent profile. The default applies before the first message. A specialist can receive a separate question while the lead keeps the original request. In **Make a draft**, search by filename and select inspiration separately. Reference clips can inform the model but never become source footage.
+
+**Tools** runs one explicitly selected MCP tool at a time. On the host create `~/Library/Application Support/local.glyph.os/mcp.json` with mode 600. For example, replace the paths and names with a trusted local server and an agent folder ID.
+
+```json
+{"tools":[{"id":"calendar","agent":"doug","label":"Read calendar","tool":"list_events","command":"/opt/homebrew/bin/node","args":["/absolute/path/server.mjs"]}]}
+```
+
+Only local stdio servers supporting the 2025 handshake work here. Grants are host-only unless you add `"paired":true` to the entry. Each call starts a local program with your account permissions. Its read-only declaration is required and relies on the server telling the truth. Use limited credentials in `env`, never in the visible `example`. Check results before inserting them into a message.
 
 ### Optional local Paseo connection
 

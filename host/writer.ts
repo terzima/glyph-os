@@ -4,15 +4,19 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { homedir } from 'node:os'
 import { Profiles, ProfileError } from './profiles.ts'
 import { personal, Runtime } from './runtime.ts'
+import type { Memory } from '../contracts/index.ts'
 import { CommandError, Store } from './store.ts'
 
-export type Request = { seq: number; type: 'memory'; query?: string; memoryId?: string } | { seq: number; type: 'project'; id: string } | { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
+export type Request = { seq: number; type: 'memory-import'; revisions: Memory[]; plan?: string } | { seq: number; type: 'memory'; query?: string; memoryId?: string } | { seq: number; type: 'project'; id: string } | { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
 export type Reply = { seq: number; status: number; body: unknown }
 
 const port = parentPort!
 const directory = workerData as string
-const profiles = new Profiles(personal(directory) ? join(homedir(), 'Glyph OS', 'Agents') : join(directory, 'agents'))
+const profiles = new Profiles(personal(directory) ? join(homedir(), 'Glyph OS', 'Agents') : join(directory, 'agents'), directory)
 const store = new Store(join(directory, 'glyph.sqlite'), new Runtime(directory), Date.now, profiles)
+
+// The index is a copy of saved memory, so a damaged one never outlives a restart or stops the host.
+try { store.rebuildMemorySearch() } catch (error) { console.error(error) }
 
 let timer: NodeJS.Timeout | undefined
 function pump() {
@@ -25,6 +29,8 @@ function handle(request: Exclude<Request, { type: 'close' }>): Reply {
   try {
     if (request.type === 'memory') return {seq:request.seq, status:200,
       body: request.memoryId ? store.memoryHistory(request.memoryId) : request.query === undefined ? store.memory(true) : store.searchMemory(request.query)}
+    if (request.type === 'memory-import') return { seq: request.seq, status: 200,
+      body: request.plan === undefined ? store.previewMemory(request.revisions) : store.restoreMemory(request.revisions, request.plan) }
     const body = request.type === 'project' ? store.projectFolder(request.id)
       : request.type === 'state' ? store.snapshot() : store.execute(request.body)
     return { seq: request.seq, status: 200, body }

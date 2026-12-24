@@ -37,6 +37,8 @@ const noOutline: object = { outlineStyle: 'none' }
 
 export type Revision = { file: ProjectFile; text: string }
 type Props = {
+  project: string
+  store: import('./connection').KeyValueStore
   narrow: boolean
   files: ProjectFile[]
   /** The revision to start from. Omit it for a new script. */
@@ -52,12 +54,14 @@ type Props = {
   onClose(): void
 }
 
-export function DocumentEditor({ narrow, files, source, onSave, onInsert, approved, onApprove, onBack, onClose }: Props) {
+export function DocumentEditor({ project, store, narrow, files, source, onSave, onInsert, approved, onApprove, onBack, onClose }: Props) {
   const colors = useColors()
   const input = useRef<ComponentRef<typeof TextInput>>(null)
   // Text boxes only report \n, so a Windows file would otherwise look edited after an undo.
   const [saved, setSaved] = useState(() => source && { ...source, text: source.text.replace(/\r\n?/g, '\n') })
-  const [text, setText] = useState(saved?.text ?? '')
+  const draftKey = 'glyph.script.' + JSON.stringify([project, saved?.file.name])
+  const [restored] = useState(() => store.get(draftKey))
+  const [text, setText] = useState(restored ?? saved?.text ?? '')
   const [ext, setExt] = useState(source ? extOf(source.file.name) : '.md')
   /** Unset means the next free name, which moves on after each save. */
   const [typed, setTyped] = useState<string>()
@@ -101,6 +105,7 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, approv
     setTyped(stem)
     try {
       setSaved({ file: await onSave(name, text), text })
+      store.remove(draftKey)
       setTyped(undefined)
     } catch (failure) {
       setError(`Not saved. Your text is still here. ${failure instanceof Error ? failure.message : ''}`)
@@ -131,6 +136,7 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, approv
     // The sheet this replaces gives focus back as it closes, so autoFocus alone loses it.
     <Modal animationType="none" onShow={focusText} onRequestClose={() => leave('close')}>
       <View testID="document-editor" style={{ flex: 1, backgroundColor: colors.base }}>
+        {restored !== null && dirty && <Txt>Recovered local text. Review before saving a new version.</Txt>}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 62, paddingHorizontal: narrow ? 8 : 18, borderBottomWidth: 1, borderColor: colors.line }}>
           <Button label="Back" icon="back" tone="muted" testID="document-back" disabled={saving} onPress={() => leave('back')} />
           <Txt role="heading" testID="document-title" numberOfLines={1} size={15} weight="600" style={{ flex: 1, minWidth: 0 }}>{saved?.file.name ?? 'New script'}</Txt>
@@ -139,7 +145,12 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, approv
         </View>
 
         <TextInput ref={input} multiline aria-label="Document text" testID="document-text" placeholder="Start writing…" placeholderTextColor={colors.muted}
-          value={text} onChangeText={(next) => { setText(next); setLeaving(undefined) }}
+          value={text} onChangeText={(next) => {
+            if (next === (saved?.text ?? '')) store.remove(draftKey)
+            else store.set(draftKey, next)
+            setText(next)
+            setLeaving(undefined)
+          }}
           onKeyPress={(event) => {
             // On the web this is the browser's own key event.
             const key = event as unknown as { key?: string; metaKey?: boolean; ctrlKey?: boolean }
@@ -154,7 +165,7 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, approv
             {error ? <Txt role="alert" testID="document-error" size={13} tone="accent">{error}</Txt> : null}
             {leaving && dirty ? <View style={row}>
               <Txt role="alert" testID="document-leaving" style={{ flex: 1, minWidth: 160 }}>Discard your unsaved writing?</Txt>
-              <Button label="Discard" testID="document-discard" onPress={leaving === 'back' ? onBack : onClose} />
+              <Button label="Discard" testID="document-discard" onPress={() => { store.remove(draftKey); if (leaving === 'back') onBack(); else onClose() }} />
               <Button kind="soft" label="Keep writing" testID="document-keep" onPress={() => { setLeaving(undefined); focusText() }} />
             </View> : <>
               <View style={[row, { flexWrap: 'nowrap' }]}>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Glyph Remote</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; padding: 32px; box-sizing: border-box;
+    background: #0b1022; color: #e8ecfb; font: 15px/1.5 -apple-system, sans-serif; }
+  form { max-width: 420px; display: grid; gap: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  p { margin: 0; color: #aab4d4; }
+  small { color: #aab4d4; }
+  #error { color: #ffc94a; }
+  input, button { font: inherit; padding: 10px 12px; border-radius: 10px; border: 1px solid #2a3560; }
+  input { background: #141b36; color: inherit; }
+  button { background: #5ea1ff; color: #0b1022; font-weight: 600; }
+  button[type=button] { background: none; color: inherit; }
+  button:disabled { opacity: .5; }
+  [hidden] { display: none; }
+</style>
+<form id="form">
+  <h1>Connect to your Mac</h1>
+  <p>On the Mac running Glyph, open Settings → Phone access and choose <b>Pair and remember</b>. Paste the link here within two minutes.</p>
+  <input id="link" aria-label="Pairing link" placeholder="https://…ts.net:9443/#pair=…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <p id="error" role="alert" hidden></p>
+  <button id="connect">Connect</button>
+  <button id="retry" type="button" hidden>Try saved connection again</button>
+  <small>This gives this Mac full owner access to Glyph. Tailscale must be connected on both Macs.</small>
+</form>
+<script src="connect.js"></script>
+</html>

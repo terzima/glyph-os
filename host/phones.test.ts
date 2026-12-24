@@ -172,7 +172,7 @@ test('J06: losing private Serve keeps remembered devices off until it returns, a
     if (++attempts < 3) throw Error('Tailscale is not running')
     lose = onExit
     return { origin, stop() {} }
-  }, handler, [0, 0])
+  }, handler, [1])
   assert.equal(attempts, 3)
   const temporary = await pair(phones, false)
   lose()

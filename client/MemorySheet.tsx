@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
-import { matchesMemory, providerFor, type Agent, type Memory, type Message, type Thread } from '../contracts'
+import { matchesMemory, providerFor, type Agent, type Memory, type MemoryImport, type Message, type Thread } from '../contracts'
 import { titleFrom, type GlyphClient } from './connection'
 import { growingInput } from './platform'
 import { Button, Sheet, Txt, useColors } from './ui'
@@ -15,7 +15,7 @@ type Place = Pick<Memory, 'scope' | 'target'>
 type Fields = Place & Pick<Memory, 'kind' | 'text'>
 /** `base` is the version these edits started from, so the host can refuse a stale write. */
 type Draft = { base?: Memory; sourceId?: string; initial: Fields; fields: Fields }
-type Screen = 'list' | 'pick' | Draft
+type Screen = 'list' | 'pick' | 'restore' | Draft
 
 type Props = {
   client: GlyphClient
@@ -102,6 +102,8 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
 
   const draft = typeof view === 'object' ? view : undefined
   const [history,setHistory] = useState<Memory[]>([])
+  const [snapshots, setSnapshots] = useState<string[]>()
+  const [preview, setPreview] = useState<{ name: string; plan: MemoryImport }>()
   const dirty = Boolean(draft && JSON.stringify(draft.fields) !== JSON.stringify(draft.initial))
   const latest = draft?.base && memories.find(({ id }) => id === draft.base!.id)
   const moved = Boolean(!busy && latest && latest.version !== draft?.base?.version)
@@ -109,6 +111,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
 
   const go = (next: Screen) => {
     setHistory([])
+    setPreview(undefined)
     setView(next)
     setError('')
     setNotice('')
@@ -163,6 +166,34 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
     })
   }
   const exportAll = () => void run('Exporting…', 'Could not export memory. Try again.', async () => `Saved on the Mac: ${await client.exportMemory()}`)
+
+  const saveSnapshot = () => void run('Saving…', 'Could not save a snapshot. Try again.', async () => `Saved on the Mac: ${await client.saveMemorySnapshot()}`)
+  const openRestore = () => {
+    go('restore')
+    setSnapshots(undefined)
+    void run('Looking for snapshots…', 'Could not look for snapshots. Try again.', async () => {
+      setSnapshots(await client.memorySnapshots())
+      return ''
+    })
+  }
+  const check = (name: string) => void run('Checking…', 'Could not check that snapshot.', async () => {
+    setPreview(undefined)
+    setPreview({ name, plan: await client.previewMemory(name) })
+    return ''
+  })
+  const restorable = preview?.plan.items.filter(({ blocked }) => !blocked) ?? []
+  const restore = () => {
+    if (!preview) return
+    void run('Restoring…', 'Could not confirm the restore. Check the snapshot again.', async () => {
+      // A second try needs a fresh check, because the first may have worked.
+      setPreview(undefined)
+      const { items } = await client.restoreMemory(preview.name, preview.plan.plan)
+      go('list')
+      setQuery('')
+      const count = items.filter(({ blocked }) => !blocked).length
+      return `Restored ${count} ${count === 1 ? 'memory' : 'memories'}.`
+    })
+  }
 
   const leave = (to: 'close' | 'list') => {
     if (dirty || busy) setLeaving(to)
@@ -252,6 +283,33 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
     </>
   }
 
+  const planRow = ({ memory, added, blocked }: MemoryImport['items'][number]) => (
+    <View key={memory.id} role="listitem" testID={`memory-plan-${memory.id}`} style={{ paddingVertical: 12, gap: 5, borderTopWidth: 1, borderColor: colors.line }}>
+      <Txt size={12.5} tone="muted">
+        <Txt size={12.5} weight="600" tone={blocked ? 'muted' : 'accent'}>{blocked ? 'Not restored' : STATUS[memory.status]}</Txt>
+        {` · ${KINDS.find(([kind]) => kind === memory.kind)![1]} · ${placeLabel(memory)} · v${memory.version}`}
+      </Txt>
+      <Txt selectable tone={blocked ? 'muted' : 'ink'}>{memory.text}</Txt>
+      <Txt size={12.5} tone="muted">{blocked ?? `Adds ${added} ${added === 1 ? 'version' : 'versions'}${memories.some(({ id }) => id === memory.id) ? ' to a memory already here' : ''}.`}</Txt>
+    </View>
+  )
+  const restorer = () => <>
+    <Txt tone="muted">Snapshots come from the Brain folder in your Library. Restoring adds what is missing and keeps each status. Memory already here is never overwritten.</Txt>
+    {preview ? <>
+      <Txt role="heading" aria-level={2} weight="600">{preview.name}</Txt>
+      <Txt role="status" size={13} tone="muted" testID="memory-plan">
+        {`${restorable.length} to restore · ${preview.plan.items.length - restorable.length} not restored · ${preview.plan.unchanged} already here`}
+      </Txt>
+      {restorable.some(({ memory }) => memory.status === 'active' && memory.kind !== 'fact')
+        ? <Txt size={13} tone="accent">Active preferences and decisions below will be included automatically in new messages where they apply.</Txt> : null}
+      <View role="list" aria-label="Snapshot contents">{[...preview.plan.items].sort((a, b) => Number(Boolean(a.blocked)) - Number(Boolean(b.blocked))).map(planRow)}</View>
+    </> : snapshots?.length ? (
+      <View role="group" aria-label="Snapshots, newest first" testID="memory-snapshots" style={{ gap: 6, alignItems: 'flex-start' }}>
+        {snapshots.map((name) => <Button key={name} label={name} testID={`memory-snapshot-${name}`} disabled={Boolean(busy)} onPress={() => check(name)} />)}
+      </View>
+    ) : snapshots ? <Txt tone="muted" testID="memory-no-snapshots">No snapshots yet. Save one here, or copy a Memory-snapshot file into Brain.</Txt> : null}
+  </>
+
   const input = { color: colors.ink, fontSize: 16, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base, outlineColor: colors.accent }
   const over = draft ? draft.fields.text.trim().length - MAX_TEXT : 0
   const editor = ({ base, sourceId, fields }: Draft) => {
@@ -306,6 +364,8 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
           <Button kind="soft" label="Add" icon="plus" testID="memory-add" disabled={Boolean(busy)} onPress={() => add()} />
           <Button kind="soft" label="From a reply" testID="memory-propose" disabled={Boolean(busy)} onPress={() => { setShown(PAGE); go('pick') }} />
           <Button label="Export all versions" tone="muted" testID="memory-export" disabled={Boolean(busy) || !memories.length} onPress={exportAll} />
+          <Button label="Save snapshot" tone="muted" testID="memory-snapshot" disabled={Boolean(busy) || !memories.length} onPress={saveSnapshot} />
+          <Button label="Restore snapshot" tone="muted" testID="memory-restore-open" disabled={Boolean(busy)} onPress={openRestore} />
         </View>
       </View>
     ) : null}
@@ -334,14 +394,16 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
       </> : <>
         <Button label="Cancel" tone="muted" testID="memory-cancel" disabled={Boolean(busy)} onPress={() => leave('list')} />
         {draft ? <Button kind="primary" label={draft.base ? 'Save changes' : draft.sourceId ? 'Save proposal' : 'Add memory'} testID="memory-save" disabled={blocked} onPress={save} /> : null}
+        {preview ? <Button label="Choose another" testID="memory-restore-back" disabled={Boolean(busy)} onPress={() => { setPreview(undefined); setError('') }} /> : null}
+        {restorable.length ? <Button kind="primary" label={`Restore ${restorable.length}`} testID="memory-restore-run" disabled={Boolean(busy)} onPress={restore} /> : null}
       </>}
     </View>
   ) : null
 
   return (
-    <Sheet title={view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a reply' : view.base ? 'Edit memory' : view.sourceId ? 'Review proposal' : 'Add memory'}
+    <Sheet title={view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a reply' : view === 'restore' ? 'Restore memory' : view.base ? 'Edit memory' : view.sourceId ? 'Review proposal' : 'Add memory'}
       testID="memory-sheet" narrow={narrow} tall page={typeof view === 'string' ? view : 'edit'} header={header} footer={footer} onClose={() => leave('close')}>
-      {view === 'list' ? list() : view === 'pick' ? picker() : editor(view)}
+      {view === 'list' ? list() : view === 'pick' ? picker() : view === 'restore' ? restorer() : editor(view)}
     </Sheet>
   )
 }

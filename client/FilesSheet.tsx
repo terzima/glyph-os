@@ -184,7 +184,7 @@ export function FilesSheet({ approved, onApprove, narrow, onClose, client, proje
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
 
   if (editing) return (
-    <DocumentEditor approved={approved} onApprove={onApprove} narrow={narrow} files={files} source={editing.source} onSave={saveDocument} onClose={onClose}
+    <DocumentEditor project={project} store={client.store} approved={approved} onApprove={onApprove} narrow={narrow} files={files} source={editing.source} onSave={saveDocument} onClose={onClose}
       onBack={() => setEditing(undefined)} onInsert={({ file, text }) => onInsert(insertion(file, text))} />
   )
 

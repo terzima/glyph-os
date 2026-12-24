@@ -3,7 +3,8 @@ export type ProviderId = typeof providers[number]
 export type Accounts = Record<ProviderId, 'connected' | 'missing' | 'signed-out' | 'unsupported' | 'disabled'>
 export const liveModels = { codex: 'Codex · ChatGPT', claude: 'Claude Code', google: 'Google · Antigravity' } as const
 export type HistoryMode = 'provider' | 'all' | 'fresh'
-export type ToolRequest = { visuals?: true; baseline?: { name: string; revision: string; edits: string }; tool: string; library: string; files: { name: string; revision: string }[] }
+export type MediaSelection = { name: string; revision: string }[]
+export type ToolRequest = { references?: MediaSelection; visuals?: true; baseline?: { name: string; revision: string; edits: string }; tool: string; library: string; files: MediaSelection }
 export type LibraryInfo = {
   id: string; folder: string; available: boolean; files: ProjectFile[]
   tools: { id: string; label: string; description: string; extensions: string[]; limit: number }[]
@@ -27,14 +28,16 @@ export function providerFor(model: Model) {
 export const viaPaseo = (model: Model) => model.startsWith('paseo/')
 export const modelId = (model: Model) => model.split('/')[viaPaseo(model) ? 2 : 1]
 export const modelLabel = (model: Model) => viaPaseo(model) ? 'Paseo · ' + modelId(model) : modelId(model) ?? model
-export type Artifact = { previous?: { name: string; revision: string }; library: string; name: string; revision?: string; sources?: ToolRequest['files']; edits?: string }
-export type Consultation = { agentId: string; model: Model; version: string }
+export type Artifact = { references?: MediaSelection; previous?: { name: string; revision: string }; library: string; name: string; revision?: string; sources?: ToolRequest['files']; edits?: string }
+export type Consultation = { brief?: string; agentId: string; model: Model; version: string }
 export const canConsult = (model: Model) => !viaPaseo(model) && ['codex','claude'].includes(providerFor(model) ?? '')
 export type TurnResult = { advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = { read: 'Read documents', cut: 'Make a draft' } as const
 export type AgentImport = { name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
 export type Profile = {
+  defaultModel?: Model
+  consultModel?: Model
   instructions: string
   skills: AgentSkill[]
   automations: string[]
@@ -69,6 +72,15 @@ export type Memory = {
   scope: 'workspace' | 'agent' | 'project'; target: string | null
   status: 'proposed' | 'active' | 'revoked'; text: string; sourceId?: string; updatedAt: number
 }
+/** What restoring a snapshot would do. `plan` binds a restore to the preview the owner saw. */
+export type MemoryImport = {
+  plan: string
+  /** Notes whose snapshot versions are all here already. */
+  unchanged: number
+  /** `memory` is the newest version in the snapshot. A blocked note is never written. */
+  items: { memory: Memory; added: number; blocked?: string }[]
+}
+
 export type MemoryRef = Pick<Memory, 'id' | 'version'>
 export function matchesMemory(m: Memory, thread?: Thread) {
   return m.scope === 'workspace' || (m.scope === 'agent' ? m.target === thread?.agentId : m.target === thread?.id)
@@ -102,7 +114,7 @@ export type Command = { id: string } & (
   | ({ type: 'importAgent' } & AgentImport)
   | { type: 'setTool'; agentId: string; tool: string; enabled: boolean; version: number }
   | { type: 'addAgent'; name: string; role: string }
-  | { type: 'profile'; agentId: string; version: string; name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
+  | { type: 'profile'; editModels?: boolean; defaultModel?: Model; consultModel?: Model; agentId: string; version: string; name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
   /** version and throughId are the project state and last message the owner saw. */
   | { type: 'finish'; threadId: string; version: number; throughId: string; outcome: string }
   /** fresh starts new context after throughId. restore undoes the latest finish or fresh start. Both reopen the project. */

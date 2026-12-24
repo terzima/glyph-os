@@ -15,7 +15,10 @@ const groups = [
 
 export async function exportMemory(library: Library, revisions: Memory[]): Promise<string> {
   const now = new Date().toISOString()
-  const document = render(revisions, now)
+  return saveToBrain(library, 'Memory', now, render(revisions, now))
+}
+
+export async function saveToBrain(library: Library, prefix: string, now: string, document: string): Promise<string> {
   const { folder } = await library.resolve((await library.info()).id)
   const brain = join(folder, 'Brain')
   try {
@@ -23,7 +26,7 @@ export async function exportMemory(library: Library, revisions: Memory[]): Promi
     if (!(await lstat(brain)).isDirectory()) {
       throw new FileError(409, 'A link or file is where the Brain folder belongs')
     }
-    const name = `Memory-${now.slice(0, 19).replaceAll(':', '-')}Z-${randomUUID().slice(0, 8)}.md`
+    const name = `${prefix}-${now.slice(0, 19).replaceAll(':', '-')}Z-${randomUUID().slice(0, 8)}.md`
     await new ProjectFiles(brain, await identify(brain)).put('', name, (async function* () { yield Buffer.from(document) })())
     return join(brain, name)
   } catch (error) {
@@ -65,12 +68,12 @@ function render(revisions: Memory[], now: string) {
 const ticks = (text: string, least: number) =>
   '`'.repeat(Math.max(least, ...(text.match(/`+/g) ?? []).map(run => run.length + 1)))
 
-function block(text: string) {
+export function block(text: string) {
   const fence = ticks(text, 3)
   return `${fence}text\n${text}\n${fence}`
 }
 
-function code(value: string) {
+export function code(value: string) {
   const line = JSON.stringify(value).slice(1, -1).replaceAll('\\"', '"')
   const mark = ticks(line, 1)
   return mark.length > 1 ? `${mark} ${line} ${mark}` : mark + line + mark

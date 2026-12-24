@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
-import { viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
+import { canConsult, viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
 import { host } from './platform'
 import { PhoneAccess } from './PhoneAccess'
@@ -21,7 +21,7 @@ function Choice({ label, detail, selected, testID, onPress }: { label: string; d
   )
 }
 
-function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(model: Model): void; model?: Model }) {
+function Connections({ client, onPick, model, consult }: { client: GlyphClient; onPick?(model: Model): void; model?: Model; consult?: boolean }) {
   const colors = useColors()
   const [catalog, setCatalog] = useState<Catalog>()
   const [expanded, setExpanded] = useState<ProviderId | undefined>(model && providerFor(model))
@@ -51,7 +51,7 @@ function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(m
       <Txt weight="600">Connections</Txt>
       <Button label={busy ? 'Checking…' : 'Refresh'} disabled={busy} onPress={refresh} testID="refresh-accounts" />
     </View>
-    {providers.map(id => {
+    {providers.filter(id => !consult || canConsult(liveModels[id])).map(id => {
       const status = accounts?.[id]
       const name = liveModels[id]
       const detail = status === 'missing' ? 'Install ' + (id === 'google' ? 'agy' : id) + ' on the Mac'
@@ -94,13 +94,16 @@ function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(m
   </View>
 }
 
-export function ModelSheet({ client, model, onPick, messages, ...sheet }: SheetProps & {
-  client: GlyphClient; model: Model; onPick(model: Model): void; messages: Message[]
+/** With preference set, this picks an agent’s saved model. Consultations only support direct Claude and Codex. */
+export function ModelSheet({ client, model, onPick, messages = [], title = 'Model & usage', preference, ...sheet }: SheetProps & {
+  client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'
 }) {
-  const [paseo, setPaseo] = useState(viaPaseo(model))
+  const consult = preference === 'consult'
+  const routed = !consult && model !== undefined && viaPaseo(model)
+  const [paseo, setPaseo] = useState(routed)
   const [available, setAvailable] = useState<boolean>()
-  const [provider, setProvider] = useState<'claude' | 'codex'>(providerFor(model) === 'claude' ? 'claude' : 'codex')
-  const [slug, setSlug] = useState(modelId(model) ?? '')
+  const [provider, setProvider] = useState<'claude' | 'codex'>(model && providerFor(model) === 'claude' ? 'claude' : 'codex')
+  const [slug, setSlug] = useState((model && modelId(model)) ?? '')
   const colors = useColors()
   useEffect(() => { void client.paseoReady().then(setAvailable, () => setAvailable(false)) }, [client])
   const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
@@ -109,14 +112,15 @@ export function ModelSheet({ client, model, onPick, messages, ...sheet }: SheetP
   const priced = turns.filter(m => m.result?.apiUsd != null)
   const estimate = priced.reduce((n, m) => n + m.result!.apiUsd!, 0)
   return (
-    <Sheet title="Model & usage" tall testID="model-sheet" {...sheet}>
+    <Sheet title={title} tall testID="model-sheet" {...sheet}>
+      {preference ? <Txt size={13} tone="muted">Choosing a model sends nothing. Save the profile to keep it.</Txt> : null}
       {turns.length ? <View testID="usage" style={{ gap: 5 }}>
         <Txt weight="600">This conversation · {turns.length} live replies</Txt>
         <Txt>{measured.length ? tokens.toLocaleString() + ' tokens' : 'Tokens unknown'} · {priced.length ? '$' + estimate.toFixed(4) : 'Unknown'} API equivalent</Txt>
         <Txt size={12} tone="muted">Token counts for {measured.length}/{turns.length} replies. Estimated API prices for {priced.length}/{turns.length}. Estimates use reported costs or standard rates for the requested Codex model when the serving model is unknown. Subscription charges may differ.</Txt>
       </View> : null}
-      {available || paseo || viaPaseo(model) ? <View style={{ gap: 8 }}>
-        <Txt weight="600">Run this conversation through</Txt>
+      {!consult && (available || paseo || routed) ? <View style={{ gap: 8 }}>
+        <Txt weight="600">{preference ? 'Run through' : 'Run this conversation through'}</Txt>
         <View style={{ flexDirection: 'row', gap: 6 }}>
           <Button testID="engine-direct" label="Direct" kind={paseo ? 'soft' : 'primary'} onPress={() => setPaseo(false)} />
           <Button testID="engine-paseo" label="Paseo" disabled={!available} kind={paseo ? 'primary' : 'soft'} onPress={() => setPaseo(true)} />
@@ -134,12 +138,14 @@ export function ModelSheet({ client, model, onPick, messages, ...sheet }: SheetP
           style={{ padding: 12, color: colors.ink, backgroundColor: colors.base, borderRadius: 10 }} />
         <Button label="Use through Paseo" testID="apply-paseo" kind="primary" disabled={!available || !validModelId(slug.trim())}
           onPress={() => onPick(`paseo/${provider}/${slug.trim()}`)} />
-      </View> : <Connections client={client} model={model} onPick={onPick} />}
+      </View> : <Connections client={client} model={model} onPick={onPick} consult={consult} />}
+      {consult ? null : <>
       <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>
         {models.filter(name => !providerFor(name)).map((name, index) => <Choice key={name} label={name} detail="simulated" selected={name === model} testID={`model-${index}`} onPress={() => onPick(name)} />)}
       </View>
       <Txt size={13} tone="muted">Demo replies stay on this Mac.</Txt>
+      </>}
     </Sheet>
   )
 }

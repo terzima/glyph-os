@@ -1,9 +1,10 @@
 // Agent settings as plain files the owner can edit in a terminal or move elsewhere:
 //   <root>/<id>/{AGENTS.md, agent.json, skills/<slug>/SKILL.md, automations/}
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import type { Agent, AgentImport, Command } from '../contracts/index.ts'
+import { canConsult, models, providerFor } from '../contracts/index.ts'
+import type { Agent, AgentImport, Command, Model, Profile } from '../contracts/index.ts'
 
 export class ProfileError extends Error {
   status: number
@@ -81,7 +82,10 @@ ${common}`,
 export class Profiles {
   root: string
 
-  constructor(root: string) {
+  private markers: string
+
+  constructor(root: string, markers = root) {
+    this.markers = markers
     this.root = resolve(root)
   }
 
@@ -100,14 +104,16 @@ export class Profiles {
 
   save(seed: Agent, change: Change): Agent {
     if (change.agentId !== seed.id) throw new ProfileError(400, 'This change is for a different agent')
-    const next = valid(change, 400)
+    const preferred = validModels(change, 400)
+    // Listing both keys lets an absent preference clear the saved one.
+    const next = { ...valid(change, 400), defaultModel: preferred.defaultModel, consultModel: preferred.consultModel }
     const skills = validSkills(change.skills)
     const staged: { from: string; to: string }[] = []
     try {
       this.ensure(seed)
       const current = this.load(seed.id)
       const writes = new Map([['AGENTS.md', text(change.instructions, MAX.instructions, 'instructions', 400)]])
-      if ((['name', 'role', 'avatar'] as const).some(key => current.json[key] !== next[key])) {
+      if ((['name', 'role', 'avatar', 'defaultModel', 'consultModel'] as const).some(key => current.json[key] !== next[key])) {
         const json = `${JSON.stringify({ ...current.json, ...next }, null, 2)}\n`
         if (json.length > MAX.json) throw new ProfileError(400, 'agent.json would be too large')
         writes.set('agent.json', json)
@@ -170,7 +176,10 @@ export class Profiles {
     if (!slug.test(seed.id)) throw new ProfileError(404, 'This agent has no profile')
     if (!isDirectory(this.root)) mkdirSync(this.root, { recursive: true, mode: 0o700 })
     const folder = join(this.root, seed.id)
+    const builtIn = !creating && Object.hasOwn(defaults, seed.id)
+    const marker = join(this.markers, '.initialized-' + seed.id)
     if (isDirectory(folder)) {
+      if (builtIn && !existsSync(marker)) write(marker, '')
       if (creating) {
         // A crash after rename can leave the files in place before SQLite commits.
         const prior = this.load(seed.id).agent
@@ -183,7 +192,7 @@ export class Profiles {
       }
       return
     }
-    if (!creating && !Object.hasOwn(defaults, seed.id)) throw new ProfileError(409, 'Restore this agent’s folder before continuing')
+    if (!creating && (!builtIn || existsSync(marker))) throw new ProfileError(409, 'Restore this agent’s folder before continuing')
     const initial = defaults[seed.id as keyof typeof defaults]
     const instructions = creating?.instructions ?? initial.instructions
     const skills = creating?.skills ?? (initial.skill ? [initial.skill] : [])
@@ -197,6 +206,7 @@ export class Profiles {
         write(join(stage, 'skills', skill.id, 'SKILL.md'), skill.text)
       }
       renameSync(stage, folder)
+      if (builtIn) write(marker, '')
       sync(this.root)
     } finally {
       rmSync(stage, { recursive: true, force: true })
@@ -215,6 +225,7 @@ export class Profiles {
     const instructions = read('AGENTS.md', MAX.instructions)
     const json = object(read('agent.json', MAX.json))
     const fields = valid(json, 409)
+    const preferred = validModels(json, 409)
 
     const skillFolder = join(folder, 'skills')
     const entries = isDirectory(skillFolder) ? readdirSync(skillFolder, { withFileTypes: true }) : []
@@ -235,7 +246,7 @@ export class Profiles {
       : []
 
     const version = createHash('sha256').update(JSON.stringify([...files])).digest('hex')
-    return { files, json, version, agent: { id, ...fields, profile: { instructions, skills, automations, folder, version } } }
+    return { files, json, version, agent: { id, ...fields, profile: { instructions, skills, automations, folder, version, ...preferred } } }
   }
 }
 
@@ -334,6 +345,20 @@ function valid(value: { name?: unknown; role?: unknown; avatar?: unknown }, stat
   const avatar = text(value.avatar, MAX.avatar, 'avatar', status)
   if (!emoji.test(avatar)) throw new ProfileError(status, 'The avatar must be a single emoji')
   return { name: line('name'), role: line('role'), avatar }
+}
+
+// An unusable preference is an error, so a chat never falls back to another account or route unnoticed.
+function validModels(value: { defaultModel?: unknown; consultModel?: unknown }, status: number) {
+  const result: Pick<Profile, 'defaultModel' | 'consultModel'> = {}
+  for (const key of ['defaultModel', 'consultModel'] as const) {
+    if (value[key] === undefined) continue
+    const model = value[key] as Model
+    if ((!models.includes(model) && !providerFor(model)) || (key === 'consultModel' && !canConsult(model))) {
+      throw new ProfileError(status, key === 'consultModel' ? 'consultModel must be a direct Claude or Codex model' : 'defaultModel is not a known model')
+    }
+    result[key] = model
+  }
+  return result
 }
 
 function validSkills(value: unknown) {

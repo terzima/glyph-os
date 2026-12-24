@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -22,6 +22,14 @@ function setup(t: TestContext) {
   })
   return { outside, root, profiles, change, file: (...path: string[]) => join(root, 'doug', ...path) }
 }
+
+test('a moved built-in profile stays missing after restart', t => {
+  const { profiles, root, outside, file } = setup(t)
+  profiles.read(doug)
+  renameSync(file(), join(outside, 'saved'))
+  assert.match(new Profiles(root).read(doug).profile!.error!, /Restore/)
+  assert.equal(existsSync(file()), false)
+})
 
 const hidden = (root: string) =>
   (readdirSync(root, { recursive: true }) as string[]).filter(path => path.includes('.glyph-'))
@@ -73,6 +81,59 @@ test('save edits and creates files while keeping unknown and omitted ones', t =>
 
   assert.deepEqual(profiles.save(doug, input), saved, 'an identical retry succeeds')
   assert.throws(() => profiles.save(doug, { ...input, instructions: 'Other' }), { status: 409 })
+})
+
+test('model preferences are optional, portable and removable', t => {
+  const { outside, profiles, change, file } = setup(t)
+  const plain = profiles.read(doug)
+  const original = readFileSync(file('agent.json'), 'utf8')
+  assert.doesNotMatch(original, /Model/)
+  assert.equal('defaultModel' in plain.profile! || 'consultModel' in plain.profile!, false)
+  profiles.save(doug, change(plain, { instructions: 'Edited' }))
+  assert.equal(readFileSync(file('agent.json'), 'utf8'), original, 'an unrelated save adds no preference')
+
+  writeFileSync(file('agent.json'), JSON.stringify({ ...JSON.parse(original), custom: 1 }))
+  const open = profiles.read(doug)
+  const chosen = { defaultModel: 'paseo/claude/claude-test', consultModel: 'codex/gpt-test' } as const
+  const input = change(open, chosen)
+  const saved = profiles.save(doug, input)
+  assert.deepEqual([saved.profile!.defaultModel, saved.profile!.consultModel], [chosen.defaultModel, chosen.consultModel])
+  assert.notEqual(saved.profile!.version, open.profile!.version)
+  assert.deepEqual(profiles.save(doug, input), saved, 'an identical retry succeeds')
+  assert.throws(() => profiles.save(doug, change(open)), { status: 409 }, 'a stale save cannot clear them')
+
+  const moved = join(outside, 'moved')
+  mkdirSync(moved)
+  cpSync(file(), join(moved, 'doug'), { recursive: true })
+  const copy = new Profiles(moved).read(doug).profile!
+  assert.deepEqual([copy.defaultModel, copy.consultModel], [chosen.defaultModel, chosen.consultModel])
+
+  const cleared = profiles.save(doug, change(saved, { consultModel: chosen.consultModel }))
+  assert.equal('defaultModel' in cleared.profile!, false)
+  assert.equal(cleared.profile!.consultModel, chosen.consultModel)
+  assert.deepEqual(JSON.parse(readFileSync(file('agent.json'), 'utf8')), { ...JSON.parse(original), custom: 1, consultModel: chosen.consultModel })
+  assert.equal(profiles.save(doug, change(cleared, { defaultModel: 'Claude · Opus' })).profile!.defaultModel, 'Claude · Opus', 'demo models are allowed')
+})
+
+test('unusable model preferences never reach a chat', t => {
+  const { profiles, change, file } = setup(t)
+  const open = profiles.read(doug)
+  const original = readFileSync(file('agent.json'), 'utf8')
+  const invalid = [
+    ...['', 'unknown', 'codex/', 'codex/--flag', 'codex/a/b', 'other/model', 'paseo/google/x', null, 1, ['codex/x']].map(defaultModel => ({ defaultModel })),
+    ...['paseo/codex/gpt-test', 'google/gemini-test', 'Claude · Opus', 'unknown', null].map(consultModel => ({ consultModel })),
+  ]
+  for (const fields of invalid) {
+    const label = JSON.stringify(fields)
+    assert.throws(() => profiles.save(doug, change(open, fields as Partial<Change>)), { status: 400 }, label)
+    assert.equal(readFileSync(file('agent.json'), 'utf8'), original, label)
+    writeFileSync(file('agent.json'), JSON.stringify({ ...JSON.parse(original), ...fields }))
+    const read = profiles.read(doug).profile!
+    assert.ok(read.error, label)
+    assert.equal(read.defaultModel ?? read.consultModel, undefined, label)
+    writeFileSync(file('agent.json'), original)
+  }
+  assert.deepEqual(profiles.read(doug), open)
 })
 
 test('any outside edit makes an open version stale and survives', t => {

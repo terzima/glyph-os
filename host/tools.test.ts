@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import type { ToolRequest } from '../contracts/index.ts'
+import type { Frame } from './cut.ts'
+import { Library } from './library.ts'
+import { runTool } from './tools.ts'
+
+const bin = ['/opt/homebrew/bin', '/usr/local/bin'].find(path => existsSync(`${path}/ffmpeg`) && existsSync(`${path}/ffprobe`))
+const skip = bin ? false : 'ffmpeg is not installed'
+const signal = new AbortController().signal
+const plan = (source: number) => JSON.stringify({ aspect: 'square', clips: [{ source, start: 0, end: 0.5 }] })
+
+async function setup(t: TestContext) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'glyph-tools-')))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const library = new Library(directory, false)
+  const { id, folder } = await library.info()
+  for (const [name, color] of [['Footage.mp4', 'red'], ['Inspiration.mp4', 'blue']]) {
+    execFileSync(`${bin}/ffmpeg`, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', `color=${color}:s=160x120:r=30:d=1`,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', join(folder, name)])
+  }
+  writeFileSync(join(folder, 'Notes.md'), 'Synthetic notes')
+  const { files } = await library.info()
+  const pick = (name: string) => [{ name, revision: files.find(f => f.name === name)!.revision! }]
+  const asked: { extra: string; frames: Frame[] }[] = []
+  return {
+    folder, asked, pick,
+    action: { tool: 'cut', library: id, files: pick('Footage.mp4'), references: pick('Inspiration.mp4') } as ToolRequest,
+    run: (request: ToolRequest, text = plan(1), during = () => {}) => runTool(library, request, signal, () => {}, async (extra, frames) => {
+      asked.push({ extra, frames })
+      during()
+      return { text }
+    }),
+  }
+}
+
+test('a reference guides a cut and its revision but is never edit footage', { skip, timeout: 60_000 }, async t => {
+  const { action, asked, folder, pick, run } = await setup(t)
+  const first = await run(action)
+  assert.deepEqual(asked[0].frames, [], 'no stills without opting in')
+  assert.match(asked[0].extra, /Reference videos .*"reference":1/)
+  assert.doesNotMatch(asked[0].extra, /"source":2|Inspiration/)
+  assert.deepEqual(first.artifact!.sources, action.files)
+  assert.deepEqual(first.artifact!.references, action.references)
+
+  const { name, revision, edits } = first.artifact!
+  const baseline = { name, revision: revision!, edits: edits! }
+  const original = readFileSync(join(folder, name))
+  const second = await run({ ...action, baseline, visuals: true })
+  assert.deepEqual(asked[1].frames.map(({ source, reference, at }) => [source, reference, at]),
+    [[1, undefined, 0.25], [1, undefined, 0.75], [undefined, 1, 0.25], [undefined, 1, 0.75]])
+  assert.ok(asked[1].extra.includes(JSON.stringify([{ image: 3, reference: 1, at: 0.25 }, { image: 4, reference: 1, at: 0.75 }])))
+  assert.deepEqual(second.artifact!.previous, { name, revision })
+  assert.deepEqual(second.artifact!.references, action.references)
+  assert.deepEqual(readFileSync(join(folder, name)), original, 'the reviewed draft is untouched')
+
+  const before = readdirSync(folder)
+  const stolen = await run(action, plan(2))
+  assert.match(stolen.error!, /source from 1 to 1/)
+  assert.equal(stolen.artifact, undefined)
+  assert.deepEqual(readdirSync(folder), before)
+
+  const calls = asked.length
+  await assert.rejects(run({ ...action, references: action.files }), { status: 400 })
+  await assert.rejects(run({ ...action, references: [{ ...action.files[0], name: 'FOOTAGE.mp4' }] }), { status: 400 })
+  await assert.rejects(run({ ...action, references: pick('Notes.md') }), { status: 400 })
+  await assert.rejects(run({ ...action, tool: 'read', files: pick('Notes.md') }), { status: 400 })
+  assert.equal(asked.length, calls)
+})
+
+test('a reference changed while the model works stops the render', { skip, timeout: 60_000 }, async t => {
+  const { action, asked, folder, run } = await setup(t)
+  const before = readdirSync(folder)
+  const reply = await run(action, plan(1), () => utimesSync(join(folder, 'Inspiration.mp4'), 1, 1))
+  assert.match(reply.error!, /files changed/)
+  assert.deepEqual(readdirSync(folder), before)
+  await assert.rejects(run(action), { status: 409 })
+  assert.equal(asked.length, 1)
+})

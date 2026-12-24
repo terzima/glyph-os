@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { Consultation, Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { MemoryImport, Consultation, Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -89,11 +89,12 @@ export class GlyphClient {
   private draftTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pollTimer: ReturnType<typeof setTimeout> | undefined
   private started = false
+  private stateTag: string | null = null
   private fetching = false
   private fetchAgain = false
 
   private host: Host
-  private store: KeyValueStore
+  readonly store: KeyValueStore
   private newId: () => string
 
   constructor(host: Host, store: KeyValueStore, newId: () => string) {
@@ -162,8 +163,9 @@ export class GlyphClient {
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact, consult }, { seen })
+    const id = this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact, consult }, { seen })
     this.releaseDraft(threadId)
+    return this.track(id)
   }
 
   startChat(model: Model, confirmedPrompt?: string, action?: ToolRequest): Promise<Receipt> | null {
@@ -280,10 +282,10 @@ export class GlyphClient {
 
   private reject(entry: Entry, error: Error) {
     const { command } = entry
-    this.store.remove(OUTBOX + command.id)
-    this.update({ outbox: this.state.outbox.filter((e) => e.command.id !== command.id) })
     if (command.type === 'send') this.restoreText(command.threadId, command.text)
     if (command.type === 'create' && entry.followUp) this.restoreText(NEW_CHAT, entry.followUp.text)
+    this.store.remove(OUTBOX + command.id)
+    this.update({ outbox: this.state.outbox.filter((e) => e.command.id !== command.id) })
     const waiter = this.waiters.get(command.id)
     this.waiters.delete(command.id)
     if (waiter) waiter.reject(error)
@@ -433,6 +435,21 @@ export class GlyphClient {
     return result.path
   }
 
+  async saveMemorySnapshot() {
+    return (await this.request('/api/memory/snapshot', { method: 'POST' }) as { path: string }).path
+  }
+  /** File names, newest first. */
+  memorySnapshots() {
+    return this.request('/api/memory/snapshots') as Promise<string[]>
+  }
+  previewMemory(name: string) {
+    return this.request('/api/memory/preview?name=' + encodeURIComponent(name)) as Promise<MemoryImport>
+  }
+  /** Fails with 409 if memory or the file changed since the preview. */
+  restoreMemory(name: string, plan: string) {
+    return this.request('/api/memory/restore?name=' + encodeURIComponent(name) + '&plan=' + encodeURIComponent(plan), { method: 'POST' }) as Promise<MemoryImport>
+  }
+
   /** POST pairs, or turns access back on with `resume`. DELETE revokes one `id`, or everything without a body. */
   phones(method: 'GET' | 'POST' | 'DELETE', body?: { remember: true } | { resume: true } | { id: string }) {
     return this.request('/api/phones', { method, body: body && JSON.stringify(body) }) as Promise<{
@@ -443,6 +460,16 @@ export class GlyphClient {
 
   disconnect() {
     return this.request('/api/disconnect', { method: 'POST' })
+  }
+
+  mcpTools(threadId: string) {
+    return this.request('/api/mcp/list', {method:'POST',body:JSON.stringify({threadId})}) as Promise<
+      {id:string;label:string;tool:string;example:Record<string,unknown>}[]>
+  }
+
+  async callMcp(threadId: string, id: string, args: Record<string,unknown>, signal: AbortSignal) {
+    const result = await this.request('/api/mcp/call', {method:'POST',body:JSON.stringify({threadId,id,args})}, signal) as {text:string}
+    return result.text
   }
 
   async speechAvailable() {
@@ -460,7 +487,7 @@ export class GlyphClient {
     const cancel = () => abort.abort()
     if (signal?.aborted) cancel()
     signal?.addEventListener('abort', cancel, {once:true})
-    const timeout = path === '/api/dictate' ? 660000 : path === '/api/phones' ? 35000 : path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
+    const timeout = path === '/api/dictate' ? 660000 : (path === '/api/phones' || path === '/api/mcp/call') ? 35000 : path.startsWith('/api/library/import?') || path.startsWith('/api/import?') ? 86400000 : path.startsWith('/api/library/') ? 600000
       : path.startsWith('/api/inspect?') || path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT
     const timer = setTimeout(() => abort.abort(), timeout)
     try {
@@ -468,13 +495,16 @@ export class GlyphClient {
         ...init,
         cache: 'no-store',
         signal: abort.signal,
-        headers: { Authorization: `Bearer ${this.host.token}`, 'Content-Type': typeof init.body === 'object' ? 'application/octet-stream' : 'application/json' },
+        headers: { ...(path === '/api/state' && this.stateTag ? { 'If-None-Match': this.stateTag } : {}),
+          Authorization: `Bearer ${this.host.token}`, 'Content-Type': typeof init.body === 'object' ? 'application/octet-stream' : 'application/json' },
       })
+      if (path === '/api/state' && response.status === 304 && this.state.snapshot) return this.state.snapshot
       const body = (await response.json().catch(() => null)) as { error?: string } | null
       if (response.status === 401) throw new Unauthorized('Access expired')
       const definite = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)
       if (definite) throw new Rejected(body?.error ?? 'Glyph could not do that.')
       if (!response.ok || body === null) throw new Error('No definite answer from the host')
+      if (path === '/api/state') this.stateTag = response.headers?.get?.('etag') ?? null
       return body
     } finally {
       signal?.removeEventListener('abort', cancel)

@@ -1,7 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
-import { libraryTools } from '../contracts'
-import type { Agent, AgentSkill, Command } from '../contracts'
+import { libraryTools, modelLabel } from '../contracts'
+import type { Agent, AgentSkill, Command, Model } from '../contracts'
+import type { GlyphClient } from './connection'
+import { ModelSheet } from './sheets'
 import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
 
 const NAME_MAX = 60
@@ -17,10 +19,19 @@ type Section = (typeof SECTIONS)[number][0]
 
 type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
 type Form = Omit<ProfileAction, 'type' | 'agentId'>
+type ModelKey = 'defaultModel' | 'consultModel'
+
+const PREFERENCES: Record<ModelKey, { label: string; detail: string }> = {
+  defaultModel: { label: 'Default model',
+    detail: 'Preselected in this agent’s chats and projects until their first message. You can pick another model there.' },
+  consultModel: { label: 'Model when consulted',
+    detail: 'Used when another agent consults this one. Direct Claude or Codex only. If not set, uses this agent’s last direct model or the asking chat’s model.' },
+}
 
 const formOf = (agent: Agent): Form => ({
   version: agent.profile?.version ?? '', name: agent.name, role: agent.role, avatar: agent.avatar,
   instructions: agent.profile?.instructions ?? '', skills: agent.profile?.skills ?? [],
+  defaultModel: agent.profile?.defaultModel, consultModel: agent.profile?.consultModel,
 })
 const same = (a: Form, b: Form) => JSON.stringify(a) === JSON.stringify(b)
 const count = (value: number, noun: string) => `${value.toLocaleString('en-US')} ${noun}${value === 1 ? '' : 's'}`
@@ -30,13 +41,14 @@ const terminalPath = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${pat
 function rebase(form: Form, base: Form, latest: Form): Form {
   const edited = (skill: AgentSkill) => base.skills.find(({ id }) => id === skill.id)?.text !== skill.text
   const mine = form.skills.filter(edited)
-  const pick = (key: 'name' | 'role' | 'avatar' | 'instructions') => (form[key] === base[key] ? latest[key] : form[key])
+  const pick = <K extends 'name' | 'role' | 'avatar' | 'instructions' | ModelKey>(key: K): Form[K] => (form[key] === base[key] ? latest[key] : form[key])
   return {
     version: latest.version, name: pick('name'), role: pick('role'), avatar: pick('avatar'), instructions: pick('instructions'),
     skills: [
       ...latest.skills.map((skill) => mine.find(({ id }) => id === skill.id) ?? skill),
       ...mine.filter((skill) => !latest.skills.some(({ id }) => id === skill.id)),
     ],
+    defaultModel: pick('defaultModel'), consultModel: pick('consultModel'),
   }
 }
 
@@ -52,7 +64,8 @@ function problemIn(form: Form) {
   return empty ? `Add text to ${empty.id} to save.` : ''
 }
 
-export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
+export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTool }: {
+  client: GlyphClient
   onTool(tool: string, enabled: boolean): Promise<unknown>
   agent: Agent; index: number; narrow: boolean; onClose(): void; onSave(action: ProfileAction): Promise<unknown>
 }) {
@@ -64,6 +77,7 @@ export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
   const [{ base, form }, setEdit] = useState({ base: latest, form: latest })
   const [section, setSection] = useState<Section>('profile')
   const [skillId, setSkillId] = useState<string | null>(null)
+  const [choosing, setChoosing] = useState<ModelKey | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
@@ -89,7 +103,7 @@ export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
     setError('')
     setLeaving(false)
     try {
-      await onSave({ type: 'profile', agentId: agent.id, ...form, name: form.name.trim(), role: form.role.trim(), avatar: form.avatar.trim() })
+      await onSave({ type: 'profile', agentId: agent.id, ...form, editModels: true, name: form.name.trim(), role: form.role.trim(), avatar: form.avatar.trim() })
       settle({ base: latestRef.current, form: latestRef.current })
       setSaved(true)
     } catch (failure) {
@@ -146,9 +160,15 @@ export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
     </View>
   )
 
+  if (choosing) return (
+    <ModelSheet client={client} narrow={narrow} onClose={() => setChoosing(null)} title={PREFERENCES[choosing].label}
+      preference={choosing === 'consultModel' ? 'consult' : 'default'}
+      model={form[choosing]} onPick={(model) => { change({ [choosing]: model }); setChoosing(null) }} />
+  )
+
   return (
     <Sheet tall title={agent.name} testID="agent-sheet" narrow={narrow} onClose={close} page={`${section}/${skill?.id ?? ''}`} header={header} footer={footer}>
-      {section === 'profile' ? <ProfileSection form={form} saved={agent.avatar} index={index} busy={busy} folder={agent.profile?.folder} onChange={change} /> : null}
+      {section === 'profile' ? <ProfileSection form={form} saved={agent.avatar} index={index} busy={busy} folder={agent.profile?.folder} onChange={change} onChoose={setChoosing} /> : null}
 
       {section === 'instructions' ? (
         <Editor label="AGENTS.md" detail="What this agent should know and how it should work." testID="agent-instructions" max={INSTRUCTIONS_MAX}
@@ -197,8 +217,8 @@ export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
   )
 }
 
-function ProfileSection({ form, saved, index, busy, folder, onChange }: {
-  form: Form; saved: string; index: number; busy: boolean; folder?: string; onChange(patch: Partial<Form>): void
+function ProfileSection({ form, saved, index, busy, folder, onChange, onChoose }: {
+  form: Form; saved: string; index: number; busy: boolean; folder?: string; onChange(patch: Partial<Form>): void; onChoose(key: ModelKey): void
 }) {
   const colors = useColors()
   const [picking, setPicking] = useState(false)
@@ -230,6 +250,8 @@ function ProfileSection({ form, saved, index, busy, folder, onChange }: {
     <Labeled label="Role">
       <Field aria-label="Role" testID="agent-role" value={form.role} maxLength={ROLE_MAX} editable={!busy} onChangeText={(role) => onChange({ role })} />
     </Labeled>
+    <ModelPreference name="defaultModel" model={form.defaultModel} busy={busy} onChange={onChange} onChoose={onChoose} />
+    <ModelPreference name="consultModel" model={form.consultModel} busy={busy} onChange={onChange} onChoose={onChoose} />
     {folder ? (
       <Labeled label="Folder">
         <View style={{ paddingHorizontal: 13, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.soft }}>
@@ -239,6 +261,24 @@ function ProfileSection({ form, saved, index, busy, folder, onChange }: {
       </Labeled>
     ) : null}
   </>
+}
+
+function ModelPreference({ name, model, busy, onChange, onChoose }: {
+  name: ModelKey; model?: Model; busy: boolean; onChange(patch: Partial<Form>): void; onChoose(key: ModelKey): void
+}) {
+  const { label, detail } = PREFERENCES[name]
+  const value = model ? modelLabel(model) : 'Not set'
+  return (
+    <Labeled label={label}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Button kind="soft" label={`${label}: ${value}`} testID={`agent-${name}`} disabled={busy} onPress={() => onChoose(name)} style={{ flex: 1, minHeight: 46, justifyContent: 'flex-start' }}>
+          <Txt numberOfLines={1} style={{ flex: 1 }}>{value}</Txt>
+        </Button>
+        {model ? <Button label="Clear" testID={`agent-${name}-clear`} disabled={busy} onPress={() => onChange({ [name]: undefined })} /> : null}
+      </View>
+      <Txt size={12.5} tone="muted">{detail}</Txt>
+    </Labeled>
+  )
 }
 
 function SkillList({ skills, note, busy, onOpen, onAdd }: {

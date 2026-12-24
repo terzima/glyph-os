@@ -52,6 +52,10 @@ The phone trial uses [Tailscale Serve](https://tailscale.com/kb/1312/serve) as a
 - Expo and Svelte with Capacitor generated mobile projects. Tauri mobile setup stopped at missing prerequisites. Browser checks used simulated speech. No native app was run. The Tauri initializer made unplanned Homebrew changes. Do not repeat on a shared host.
 - Expo Web ran in both Mac shells. Both lost unsaved CodeMirror edits on resize until state moved above the pane. The revised trial retained undo, resumed interrupted chat and restored drafts after relaunch. Dropped video still disappeared on reload. Hidden Tauri could seek but failed decoded-frame verification. Check a visible window with host-backed media before accepting video review. One complete final run per variant used synthetic input. Native exports used placeholder persistence and sync.
 
+## Trial dependencies
+
+The host uses the official [MCP TypeScript client](https://github.com/modelcontextprotocol/typescript-sdk) 2.5.0 for local stdio discovery and calls. The client-only package avoids a server stack. The Mac build copies its dependency tree and license files and checks both imports outside the checkout. Only servers supporting the 2025 handshake work here. The MacBook companion uses the Rust security-framework crate to keep credentials in the login Keychain. Neither dependency belongs to workspace contracts.
+
 ## Before adoption
 
 Record behavior, alternatives, upstream URL, version or commit, paths, SPDX and copyright, notices, transitive and asset review, owner, local patches, update and replacement procedure. Prefer public packages and lockfiles. Preserve notices and a pristine snapshot for vendored code. Review unclear, reciprocal or paid terms before adoption. Measure load cost, offline behavior, testability, maintenance and removal in an isolated synthetic experiment. Reject hidden account, router, storage or business ownership. Record rejected options with reasons to revisit.

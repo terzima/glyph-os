@@ -3,29 +3,44 @@ import * as SecureStore from 'expo-secure-store'
 import { useState } from 'react'
 import { ScrollView, TextInput } from 'react-native'
 import type { Host } from './connection'
+import { clearDrafts, openDrafts } from './drafts'
 import { isSecret, isTailnetOrigin, parsePairLink, usePairing } from './pairing'
+import { newId } from './platform'
 import { Button, Logo, Txt, useColors } from './ui'
 
 const KEY = 'glyph.host'
 
 export async function restore(): Promise<Host | null> {
   try {
-    const saved = JSON.parse(await SecureStore.getItemAsync(KEY) ?? 'null') as Partial<Host> | null
-    return saved && typeof saved.baseUrl === 'string' && isTailnetOrigin(saved.baseUrl) && isSecret(saved.token)
-      ? { baseUrl: saved.baseUrl, token: saved.token } : null
+    const saved = JSON.parse(await SecureStore.getItemAsync(KEY) ?? 'null') as Partial<Host & { pairing: string }> | null
+    if (!saved || typeof saved.baseUrl !== 'string' || !isTailnetOrigin(saved.baseUrl) || !isSecret(saved.token)) return null
+    const host = { baseUrl: saved.baseUrl, token: saved.token }
+    // Pairings saved by 0.9.0 and earlier have no ID yet.
+    if (saved.pairing) openDrafts(saved.pairing)
+    else await save(host).catch(() => {})
+    return host
   } catch {
     return null
   }
 }
 
-/** Rejects if the device could not remove the saved access. */
+/** Rejects if the device could not remove the saved access or unsynced drafts. */
 export async function forget(): Promise<void> {
-  await SecureStore.deleteItemAsync(KEY)
+  try {
+    clearDrafts()
+  } finally {
+    await SecureStore.deleteItemAsync(KEY)
+  }
 }
 
-const save = (host: Host) => SecureStore.setItemAsync(KEY, JSON.stringify(host), {
-  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-})
+/** Drafts are filed under a random ID, so the token never reaches an ordinary file. */
+async function save(host: Host) {
+  const pairing = newId()
+  await SecureStore.setItemAsync(KEY, JSON.stringify({ ...host, pairing }), {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+  })
+  openDrafts(pairing)
+}
 
 export function Pair({ onConnect }: { onConnect(host: Host): void }) {
   const colors = useColors()

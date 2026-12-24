@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
 import { canConsult, contextMemory, libraryTools, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
-import type { Approval, Memory, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
+import type { Approval, Memory, MemoryImport, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
 export class CommandError extends Error {
@@ -37,7 +37,7 @@ export class Store {
     this.db = new DatabaseSync(path)
     // The exclusive lock makes a second host on the same data directory fail at startup.
     this.db.exec(`PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON`)
+      PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON`)
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
     if (version > 0 && version < migrations.length && path !== ':memory:') {
       this.db.prepare('VACUUM INTO ?').run(path + '.v' + version + '-' + randomUUID() + '.backup')
@@ -83,6 +83,73 @@ export class Store {
     if (!words) return []
     return this.db.prepare('SELECT id FROM memory_search WHERE memory_search MATCH ? ORDER BY rank,id LIMIT 50')
       .all(words.map(word => '"' + word + '"').join(' AND ')).map(row => String(row.id))
+  }
+
+  /** The index holds only a copy of current text, so it can be thrown away at any time. */
+  rebuildMemorySearch() {
+    const rebuild = () => this.db.exec(`DROP TABLE IF EXISTS memory_search;
+      CREATE VIRTUAL TABLE memory_search USING fts5(id UNINDEXED, text, tokenize='porter unicode61');
+      INSERT INTO memory_search(id, text) SELECT id, text FROM current_memory`)
+    if (this.db.isTransaction) rebuild()
+    else this.transaction(rebuild)
+  }
+
+  previewMemory(revisions: Memory[]): MemoryImport {
+    const held = Map.groupBy(this.memory(true), memory => memory.id)
+    const items = [...Map.groupBy(revisions, memory => memory.id)].flatMap(([id, all]) => {
+      all.forEach((memory, index) => {
+        const fields = parse({ ...memory, type: 'memory', id: 'import', memoryId: id }) as Extract<Command, { type: 'memory' }>
+        if (memory.version !== index + 1 || fields.text !== memory.text || memory.sourceId !== all[0].sourceId ||
+            !Number.isSafeInteger(memory.updatedAt) || memory.updatedAt < 0) {
+          throw new CommandError(400, 'This snapshot has an invalid memory record.')
+        }
+      })
+      const here = held.get(id) ?? []
+      const missing = all.filter(memory => !here.some(other => other.version === memory.version))
+      const memory = all.at(-1)!
+      const blocked = this.importProblem(all, here, missing)
+      return blocked || missing.length ? [{ memory, added: blocked ? 0 : missing.length, ...(blocked ? { blocked } : {}) }] : []
+    })
+    return {
+      plan: createHash('sha256').update(JSON.stringify([revisions, items])).digest('hex'),
+      unchanged: new Set(revisions.map(memory => memory.id)).size - items.length,
+      items,
+    }
+  }
+
+  private importProblem(all: Memory[], here: Memory[], missing: Memory[]) {
+    const fields = ['kind', 'scope', 'target', 'status', 'text', 'sourceId', 'updatedAt'] as const
+    if (all.some(memory => here.some(other => other.version === memory.version && fields.some(key => memory[key] !== other[key])))) {
+      return 'This Mac has a different history for this memory.'
+    }
+    const current = here.toSorted((a, b) => b.version - a.version)[0]
+    const next = all.at(-1)!
+    if (current?.status === 'revoked' && next.version > current.version && next.status !== 'revoked') {
+      return 'Revoked on this Mac. Restoring a snapshot does not bring it back.'
+    }
+    // Sources are foreign keys, and dropping one would misstate where the memory came from.
+    if (missing.some(({ sourceId }) => sourceId && !this.db.prepare(
+      "SELECT 1 FROM messages WHERE id=? AND role='assistant' AND status='completed'").get(sourceId))) {
+      return 'The reply it came from is not on this Mac.'
+    }
+  }
+
+  /** Adds missing versions exactly as saved. Existing rows are never changed. */
+  restoreMemory(revisions: Memory[], plan: string): MemoryImport {
+    return this.transaction(() => {
+      const preview = this.previewMemory(revisions)
+      if (preview.plan !== plan) throw new CommandError(409, 'Memory or the snapshot changed. Preview it again.')
+      const wanted = new Set(preview.items.filter(item => !item.blocked).map(item => item.memory.id))
+      if (!wanted.size) return preview
+      const insert = this.db.prepare(`INSERT INTO memories(id,version,kind,scope,target,text,status,sourceId,updatedAt)
+        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id,version) DO NOTHING`)
+      for (const m of revisions) {
+        if (wanted.has(m.id)) insert.run(m.id, m.version, m.kind, m.scope, m.target, m.text, m.status, m.sourceId ?? null, m.updatedAt)
+      }
+      this.rebuildMemorySearch()
+      this.bump()
+      return preview
+    })
   }
 
   private approvals(): Approval[] {
@@ -331,7 +398,7 @@ export class Store {
               throw new CommandError(409, 'Choose an available specialist again.')
             }
             specialist = { name: peer.name, model: consult.model,
-              prompt: livePrompt(consult.model, command.text, peer, undefined, [], 'fresh') }
+              prompt: livePrompt(consult.model, consult.brief ?? command.text, peer, undefined, [], 'fresh') }
           }
           const selected = command.action
           if (selected && thread.agentId && !agent?.tools?.includes(selected.tool)) {
@@ -348,7 +415,7 @@ export class Store {
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           prompt = livePrompt(command.model, command.text, agent, state.threads.find(t => t.id === thread.id), state.messages, command.history, memory, state.approvals)
-          if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
+          if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending. If this keeps happening, check that the app and host are on the same release.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
           }
@@ -471,7 +538,9 @@ export class Store {
           const seed = this.db.prepare('SELECT id, name, role, avatar FROM agents WHERE id = ?').get(command.agentId) as Agent | undefined
           if (!seed) throw new CommandError(404, 'Agent not found')
           const current = this.profiles.read(seed)
-          this.profiles.save(seed, command.type === 'profile' ? command : {
+          this.profiles.save(seed, command.type === 'profile' ? {
+            defaultModel: current.profile?.defaultModel, consultModel: current.profile?.consultModel, ...command,
+          } : {
             ...current, ...current.profile!, ...command, type: 'profile',
           })
           return {}
@@ -597,6 +666,7 @@ function parse(input: unknown): Command {
       }
       const consult = fields.consult as Extract<Command, {type:'send'}>['consult']
       if (consult !== undefined && (!consult || typeof consult.agentId !== 'string' || typeof consult.version !== 'string' ||
+          (consult.brief !== undefined && (typeof consult.brief !== 'string' || !consult.brief.trim() || consult.brief.length > 16000)) ||
           typeof consult.model !== 'string' || !canConsult(consult.model) || !canConsult(model()) || fields.action !== undefined)) {
         throw new CommandError(400, 'Consultations require direct Claude or Codex chat without Library tools.')
       }
@@ -607,6 +677,12 @@ function parse(input: unknown): Command {
         !Array.isArray(action.files) || !action.files.length || action.files.length > 16 ||
         action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
         throw new CommandError(400, 'Choose a live model and select files again.')
+      }
+      const refs = action?.references
+      if (refs !== undefined && (action?.tool !== 'cut' || !Array.isArray(refs) || refs.length > 16 ||
+          refs.some(f => !f || typeof f.name !== 'string' || !f.name || typeof f.revision !== 'string' || !f.revision) ||
+          new Set([...action.files,...refs].map(f => f.name.normalize().toLowerCase())).size !== action.files.length + refs.length)) {
+        throw new CommandError(400, 'Select reference videos separately from footage to edit.')
       }
       return { id: id('id'), type, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
@@ -621,10 +697,15 @@ function parse(input: unknown): Command {
         avatar: filled('avatar',64), instructions: filled('instructions',16000), skills: fields.skills }
     case 'addAgent':
       return { id: id('id'), type, name: filled('name', 60).trim(), role: filled('role', 100).trim() }
-    case 'profile':
+    case 'profile': {
+      const { defaultModel, consultModel } = fields as {defaultModel?: Model; consultModel?: Model}
+      if (defaultModel !== undefined && !models.includes(defaultModel) && !providerFor(defaultModel)) throw new CommandError(400, 'Choose a valid default model.')
+      if (consultModel !== undefined && (typeof consultModel !== 'string' || !canConsult(consultModel))) throw new CommandError(400, 'Choose direct Codex or Claude for consultations.')
       if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')
       return { id: id('id'), type, agentId: id('agentId'), name: filled('name',60), role: filled('role',100),
-        avatar: filled('avatar',64), version: string('version',100), instructions: string('instructions',16000), skills: fields.skills }
+        avatar: filled('avatar',64), version: string('version',100), instructions: string('instructions',16000), skills: fields.skills,
+        ...(fields.editModels === true || defaultModel !== undefined || consultModel !== undefined ? { defaultModel, consultModel } : {}) }
+    }
     case 'promote':
       if (fields.brief !== undefined || fields.sourceIds !== undefined) {
         const ids = fields.sourceIds

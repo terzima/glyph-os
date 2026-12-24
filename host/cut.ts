@@ -22,7 +22,8 @@ const videoTypes: Record<string, string> = {
 
 type Clip = { file: string; start: number; end: number }
 type Plan = { aspect: keyof typeof sizes; clips: Clip[] }
-export type Frame = { source: number; at: number; image: Buffer }
+/** Numbered as a source or as a reference, never both. */
+export type Frame = { source?: number; reference?: number; at: number; image: Buffer }
 type Tools = { ffmpeg: string; ffprobe: string }
 
 export async function renderCut(
@@ -49,20 +50,23 @@ export async function renderCut(
   }
 }
 
-/** Small JPEG stills spread evenly over each video, in source order. They stay in memory. */
-export async function sampleFrames(folder: string, sources: string[], signal: AbortSignal): Promise<Frame[]> {
+/** Small JPEG stills spread evenly over each video, sources first, then references. They stay in memory. */
+export async function sampleFrames(folder: string, sources: string[], signal: AbortSignal, references: string[] = []): Promise<Frame[]> {
   signal.throwIfAborted()
-  if (!sources.length || sources.length > SAMPLE.frames) throw new FileError(400, `Frames can be sampled from 1 to ${SAMPLE.frames} videos`)
-  for (const [index, file] of sources.entries()) checkName(file, `Clip ${index + 1}`)
+  const videos = [
+    ...sources.map((name, index) => ({ name, label: `Clip ${index + 1}`, place: { source: index + 1 } })),
+    ...references.map((name, index) => ({ name, label: `Reference ${index + 1}`, place: { reference: index + 1 } })),
+  ]
+  if (!sources.length || videos.length > SAMPLE.frames) throw new FileError(400, `Frames can be sampled from 1 to ${SAMPLE.frames} videos`)
+  for (const { name, label } of videos) checkName(name, label)
   const tools = { ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe') }
   const expired = AbortSignal.timeout(SAMPLE_MS)
   const stop = AbortSignal.any([signal, expired])
-  const limit = Math.min(SAMPLE.perClip, Math.floor(SAMPLE.frames / sources.length))
+  const limit = Math.min(SAMPLE.perClip, Math.floor(SAMPLE.frames / videos.length))
   const frames: Frame[] = []
   try {
     if (!(await lstat(folder)).isDirectory()) throw new FileError(409, 'A link or file is where the project folder belongs')
-    for (const [index, name] of sources.entries()) {
-      const label = `Clip ${index + 1}`
+    for (const { name, label, place } of videos) {
       const path = join(folder, name)
       const { video, duration } = await probe(tools, path, label, stop)
       if (!video || !duration) throw new FileError(422, `${label}: this file has no readable video`)
@@ -75,7 +79,7 @@ export async function sampleFrames(folder: string, sources: string[], signal: Ab
           const image = await run(tools.ffmpeg, frameArgs(name, at, video), stop, file.fd, failed, SAMPLE.bytes)
           // FFmpeg also succeeds when it finds no picture.
           if (!image.length) throw new FileError(422, failed)
-          frames.push({ source: index + 1, at, image })
+          frames.push({ ...place, at, image })
         } finally {
           await file.close()
         }

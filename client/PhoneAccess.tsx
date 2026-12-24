@@ -37,7 +37,7 @@ export function PhoneAccess({ client }: { client: GlyphClient }) {
     return () => clearTimeout(timer)
   }, [status])
   return <View style={{gap: 10}}>
-    <Txt weight="600">Phone access · {status ? status.enabled ? 'On' : 'Off' : 'Checking…'}</Txt>
+    <Txt weight="600">Phone access · {status ? status.enabled ? 'On' : remembered ? 'Retrying' : 'Off' : 'Checking…'}</Txt>
     <Txt size={13} tone="muted">Connect both devices to your private Tailscale network. A paired device has owner access to conversations, files and paid model requests. Keep the Mac awake and Glyph open.</Txt>
     {status?.link && <>
       <Image accessibilityLabel="Private pairing QR code" source={{uri:qr(status.link)}} style={{width:220,height:220,alignSelf:'center'}} />

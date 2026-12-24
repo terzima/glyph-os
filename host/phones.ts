@@ -104,12 +104,14 @@ export class Phones {
         return await this.start(serve, handler)
       } catch (error) {
         if (this.generation !== generation) return
-        if (attempt >= waits.length) throw error
+        if (!waits.length) throw error
         // Tailscale may still be starting, or releasing the previous host's port.
-        await sleep(waits[attempt], undefined, { ref: false })
+        await sleep(waits[Math.min(attempt, waits.length - 1)], undefined, { ref: false })
       }
     }
   }
+
+  get ready() { return !!this.service }
 
   accepts(host?: string, from?: string) {
     return !!this.service && 'https://' + host === this.service.origin && (!from || from === this.service.origin)
@@ -194,7 +196,7 @@ export class Phones {
   }
 
   private async open(serve: Serve, handler: RequestListener) {
-    const server = createServer(handler)
+    const server = createServer({ requestTimeout: 0, headersTimeout: 60000 }, handler)
     this.server = server
     const closed = () => {
       if (this.server !== server) return
