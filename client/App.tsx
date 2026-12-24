@@ -6,7 +6,6 @@ import { Pair, forget, restore } from './Pair'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView, Platform, TextInput } from 'react-native'
 import type { Host } from './connection'
-import { DictationSheet } from './DictationSheet'
 import { FinishSheet } from './FinishSheet'
 import { MemorySheet } from './MemorySheet'
 import { cutUsage, ReviewSheet } from './ReviewSheet'
@@ -107,7 +106,6 @@ function Connected(props: WorkspaceProps) {
 type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
   | { kind: 'mcp' }
-  | { kind: 'dictate' }
   | { kind: 'finish' }
   | { kind: 'consult'; brief?: string }
   | { kind: 'memory' }
@@ -344,7 +342,6 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
           {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
           {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
-          {!thread?.work?.archived && <Button testID="dictate" label="Dictate" onPress={() => setSheet({kind:'dictate'})} />}
           {agent && !thread?.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
             agent && canConsult(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
@@ -366,7 +363,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             <Button label="Reopen" testID="reopen-project" kind="primary" onPress={() => setSheet({kind:'finish'})} />
           </View>
         ) : <Composer
-          key={`composer-${key}`} text={draftText(state, key)} model={model} status={status}
+          key={`composer-${key}`} speech={client} onDictated={words => {
+            const draft = draftText(client.getState(), key)
+            client.setDraft(key, draft + (draft && !/\s$/.test(draft) ? ' ' : '') + words)
+          }} text={draftText(state, key)} model={model} status={status}
           placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'Start a new chat'}
           busy={Boolean(running) || sends.length > 0 || creating.length > 0}
           enterSends={!narrow} autoFocus={isNew && !showList}
@@ -377,8 +377,6 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
 
       {sheet?.kind === 'mcp' && agent && <McpSheet key={key} narrow={narrow} agentName={agent.name} onClose={closeSheet}
         load={() => client.mcpTools(key)} call={(id,args,signal) => client.callMcp(key,id,args,signal)} onInsert={insert} />}
-      {sheet?.kind === 'dictate' && <DictationSheet key={key} narrow={narrow} onClose={closeSheet}
-        available={() => client.speechAvailable()} transcribe={(audio,signal) => client.dictate(audio,signal)} onInsert={insert} />}
       {sheet?.kind === 'finish' && thread?.kind === 'project' && (
         <FinishSheet key={key} narrow={narrow} onClose={closeSheet} thread={thread} messages={threadMessages}
           busy={Boolean(running) || sends.length > 0} onSubmit={action => client.submit(action)} />

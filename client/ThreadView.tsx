@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
+import { useDictation, type Speech } from './useDictation'
 import { modelLabel, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
 import { host, growingInput } from './platform'
 import { Button, Txt, useColors } from './ui'
@@ -107,6 +108,8 @@ function Bubble({ mine, author, text, testID, children }: { mine: boolean; autho
 }
 
 type ComposerProps = {
+  speech: Speech
+  onDictated(words: string): void
   text: string
   model: Model
   placeholder: string
@@ -122,15 +125,17 @@ type ComposerProps = {
   onFocus(): void
 }
 
-export function Composer({ text, model, placeholder, busy, status, enterSends, autoFocus, onChange, onSend, onStop, onPickModel, onFocus }: ComposerProps) {
+export function Composer({ speech, onDictated, text, model, placeholder, busy, status, enterSends, autoFocus, onChange, onSend, onStop, onPickModel, onFocus }: ComposerProps) {
   const colors = useColors()
   const [focused, setFocused] = useState(false)
+  const dictation = useDictation(speech, onDictated)
   const send = () => {
-    if (!busy) onSend()
+    if (!busy && !dictation.active) onSend()
   }
   return (
     <View style={{ paddingHorizontal: 14, paddingBottom: 14, paddingTop: 4 }}>
       <View style={[COLUMN, { borderWidth: 1, borderColor: focused ? colors.accent : colors.line, borderRadius: 19, backgroundColor: colors.panel, padding: 7 }]}>
+        {dictation.feedback}
         <TextInput
           testID="composer" aria-label={placeholder} placeholder={placeholder} placeholderTextColor={colors.muted}
           multiline value={text} onChangeText={onChange} autoFocus={autoFocus}
@@ -145,13 +150,14 @@ export function Composer({ text, model, placeholder, busy, status, enterSends, a
           style={[{ color: colors.ink, fontSize: 16, lineHeight: 23, minHeight: 42, maxHeight: 220, paddingHorizontal: 9, paddingVertical: 9, textAlignVertical: 'top' }, growingInput]}
         />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '65%' }}>
+          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '60%', flexShrink: 1 }}>
             <Txt numberOfLines={1} size={13} tone="muted">{modelLabel(model)} ▾</Txt>
           </Button>
           <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
+          {dictation.button}
           {onStop
             ? <Button label="Stop reply" icon="stop" iconOnly kind="soft" testID="stop-reply" onPress={onStop} />
-            : <Button label="Send" icon="up" iconOnly kind="primary" testID="send" disabled={busy || !text.trim()} onPress={send} />}
+            : <Button label="Send" icon="up" iconOnly kind="primary" testID="send" disabled={busy || dictation.active || !text.trim()} onPress={send} />}
         </View>
       </View>
     </View>

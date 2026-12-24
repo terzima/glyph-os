@@ -29,7 +29,7 @@ Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/
 
 ### Review and hand off work
 
-**Dictate** opens a recorder. Start, pause, resume and stop when ready. Your Mac transcribes up to ten minutes per recording using the same local speech setup as video. Edit the words and press **Insert into draft**. You still control Send. A video transcription already running can delay dictation. Temporary recordings are removed after processing, but a forced shutdown can leave a private temporary file.
+Tap the microphone beside Send to start dictation. Tap it again to stop and append the transcript to your draft. Pause and resume are available while recording. Your Mac transcribes up to ten minutes per recording using the same local speech setup as video. Edit the text in the composer and send when ready. A video transcription already running can delay dictation. Temporary recordings are removed after processing, but a forced shutdown can leave a private temporary file.
 
 **Finish** saves your written outcome and archives a project. Reopen with **Start fresh** to carry forward the outcome, brief, approved versions and applicable memory while excluding the previous discussion. You can bring back earlier context. Archiving without finishing also lets you resume with the original context. Closing a tab changes only that device’s view.
 

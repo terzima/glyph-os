@@ -44,14 +44,20 @@ export function useDictationRecorder(onInterrupted: () => void): DictationRecord
           : 'No microphone could be opened. Check that one is connected, then try again.')
       })
       if (gone.current) return stream.getTracks().forEach(track => track.stop())
-      const mimeType = ['audio/mp4', 'audio/webm;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type))
-      const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 })
-      const chunks: Blob[] = []
-      recorder.ondataavailable = event => chunks.push(event.data)
-      // An unplugged microphone ends the recorder by itself.
-      recorder.addEventListener('stop', () => { if (session.current?.recorder === recorder) interrupted.current() })
-      session.current = { stream, recorder, chunks }
-      recorder.start()
+      try {
+        const mimeType = ['audio/mp4', 'audio/webm;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type))
+        const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 })
+        const chunks: Blob[] = []
+        recorder.ondataavailable = event => chunks.push(event.data)
+        // An unplugged microphone ends the recorder by itself.
+        recorder.addEventListener('stop', () => { if (session.current?.recorder === recorder) interrupted.current() })
+        session.current = { stream, recorder, chunks }
+        recorder.start()
+      } catch {
+        stream.getTracks().forEach(track => track.stop())
+        session.current = null
+        throw new Error('Recording could not start. Check your microphone and try again.')
+      }
     },
     pause() {
       if (session.current?.recorder.state === 'recording') session.current.recorder.pause()

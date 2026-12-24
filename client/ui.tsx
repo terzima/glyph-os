@@ -23,7 +23,7 @@ export function Txt({ tone = 'ink', size = 14, weight = '400', style, ...props }
   return <Text {...props} style={[{ color: colors[tone], fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: weight }, style]} />
 }
 
-export type IconName = 'plus' | 'close' | 'back' | 'up' | 'down' | 'stop' | 'settings' | 'forward'
+export type IconName = 'plus' | 'close' | 'back' | 'up' | 'down' | 'mic' | 'stop' | 'settings' | 'forward'
 export function Icon({ name, color, size = 18 }: { name: IconName; color: string; size?: number }) {
   const bar = (width: number, rotate = '0deg', extra: ViewStyle = {}) => (
     <View style={[{ position: 'absolute', width, height: 1.8, borderRadius: 1, backgroundColor: color, transform: [{ rotate }] }, extra]} />
@@ -38,6 +38,11 @@ export function Icon({ name, color, size = 18 }: { name: IconName; color: string
     forward: chevron('135deg', { right: size * 0.34 }),
     down: chevron('225deg', { top: size * 0.16 }),
     up: <>{chevron('45deg', { top: size * 0.17 })}{bar(size * 0.72, '90deg')}</>,
+    mic: <>
+      <View style={{ position:'absolute', top:0, width:size*.4, height:size*.65, borderRadius:size*.2, borderWidth:1.6, borderColor:color }} />
+      <View style={{ position:'absolute', top:size*.38, width:size*.75, height:size*.45, borderBottomLeftRadius:size*.38, borderBottomRightRadius:size*.38, borderWidth:1.6, borderTopWidth:0, borderColor:color }} />
+      {bar(size*.2, '90deg', { top:size*.86 })}
+    </>,
     stop: <View style={{ width: size * 0.6, height: size * 0.6, borderRadius: 2, backgroundColor: color }} />,
     settings: [0.2, 0.5, 0.8].map((top, i) => (
       <View key={top} style={{ position: 'absolute', top: size * top - 1, left: 1, right: 1, height: 1.8, backgroundColor: color, borderRadius: 1 }}>

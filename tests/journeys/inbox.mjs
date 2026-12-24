@@ -609,7 +609,12 @@ test('Dictation inserts reviewed words without sending a chat', {timeout:20000},
   t.after(() => browser.close())
   const page = await openClient(browser,url,{width:390,height:844})
   await page.route('**/api/speech', route => route.fulfill({json:{available:true}}))
-  await page.route('**/api/dictate', route => route.fulfill({json:{text:'First draft'}}))
+  let finish
+  const waiting = new Promise(resolve => { finish = resolve })
+  await page.route('**/api/dictate', async route => {
+    await waiting
+    await route.fulfill({json:{text:'First draft'}})
+  })
   await page.evaluate(() => {
     const track = {stop(){ window.stopped = true }}
     navigator.mediaDevices.getUserMedia = async () => ({getTracks:()=>[track]})
@@ -629,12 +634,22 @@ test('Dictation inserts reviewed words without sending a chat', {timeout:20000},
   await ui('agent-doug').click()
   await ui('composer').fill('Plan')
   await ui('dictate').click()
-  for (const step of ['start','pause','resume','stop']) await ui('dictation-'+step).click()
-  assert.equal(await ui('dictation-text').inputValue(),'First draft')
+  await ui('dictation-pause').waitFor()
+  assert.equal(await ui('send').isDisabled(), true)
+  await ui('dictate').click()
+  await page.getByText('Transcribing…').waitFor()
   assert.equal(await page.evaluate(()=>window.stopped),true)
-  await ui('dictation-text').fill('Edited')
-  await ui('dictation-insert').click()
-  assert.equal(await ui('composer').inputValue(),'Plan\n\nEdited')
+  await ui('composer').fill('Plan for today')
+  finish()
+  await ui('dictation-status').waitFor({state:'hidden'})
+  assert.equal(await ui('composer').inputValue(),'Plan for today First draft')
+  await ui('composer').fill('Edited')
+  assert.equal(await ui('composer').inputValue(),'Edited')
+  await ui('dictate').click()
+  for (const step of ['pause','resume']) await ui('dictation-'+step).click()
+  await ui('dictate').click()
+  await ui('dictation-status').waitFor({state:'hidden'})
+  assert.equal(await ui('composer').inputValue(),'Edited First draft')
   assert.equal((await state()).messages.length,0)
 })
 
