@@ -1,4 +1,5 @@
 import { extname } from 'node:path'
+import { libraryTools } from '../contracts/index.ts'
 import type { LibraryInfo, ToolRequest, TurnResult } from '../contracts/index.ts'
 import type { ChatResult } from './cli.ts'
 import { renderCut } from './cut.ts'
@@ -21,7 +22,7 @@ type Tool = LibraryInfo['tools'][number] & {
 }
 
 const documents: Tool = {
-  id: 'read', label: 'Read documents', limit: 6,
+  id: 'read', label: libraryTools.read, limit: 6,
   extensions: ['.txt', '.md', '.csv', '.tsv', '.json', '.srt', '.vtt'],
   description: 'The next message includes the selected filenames and text for your live model.',
   async prepare({ files, names }) {
@@ -32,7 +33,7 @@ const documents: Tool = {
 }
 
 const draft: Tool = {
-  id: 'cut', label: 'Make a draft', limit: 12,
+  id: 'cut', label: libraryTools.cut, limit: 12,
   extensions: ['.mp4', '.mov', '.m4v', '.mkv', '.webm'],
   description: 'The next message sends timing and any local speech transcript (including matching .srt files) to your live model. Video stays local. Saves a new MP4 and edit list.',
   async prepare({ files, folder, names, signal, progress, baseline }) {

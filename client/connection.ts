@@ -67,7 +67,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 // Commands in one lane are delivered in order. A stuck lane never blocks another.
 const laneOf = (command: Command) =>
   command.type === 'send' || command.type === 'draft' ? command.threadId
-  : command.type === 'avatar' || command.type === 'profile' ? command.agentId
+  : command.type === 'avatar' || command.type === 'profile' || command.type === 'setTool' ? command.agentId
   : command.id
 
 export class GlyphClient {

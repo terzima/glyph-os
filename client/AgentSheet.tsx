@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
+import { libraryTools } from '../contracts'
 import type { Agent, AgentSkill, Command } from '../contracts'
 import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
 
@@ -11,7 +12,7 @@ const SKILLS_MAX = 12
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const EMOJI = ['🧭', '🦉', '🎬', '📊', '📣', '🎨', '🐻', '🦊', '🐙', '🐝', '🌿', '🌻', '☕', '⚡', '🚀', '🛠️', '📚', '🔭', '🎧', '🍋', '🪴', '🌊', '⭐', '🤖']
 const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menlo', default: 'monospace' })
-const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['skills', 'Skills'], ['automations', 'Automations']] as const
+const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['skills', 'Skills'], ['tools', 'Tools'], ['automations', 'Automations']] as const
 type Section = (typeof SECTIONS)[number][0]
 
 type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
@@ -51,7 +52,8 @@ function problemIn(form: Form) {
   return empty ? `Add text to ${empty.id} to save.` : ''
 }
 
-export function AgentSheet({ agent, index, narrow, onClose, onSave }: {
+export function AgentSheet({ agent, index, narrow, onClose, onSave, onTool }: {
+  onTool(tool: string, enabled: boolean): Promise<unknown>
   agent: Agent; index: number; narrow: boolean; onClose(): void; onSave(action: ProfileAction): Promise<unknown>
 }) {
   const colors = useColors()
@@ -172,6 +174,24 @@ export function AgentSheet({ agent, index, narrow, onClose, onSave }: {
           onChangeText={(text) => change({ skills: form.skills.map((item) => (item.id === skill.id ? { ...item, text } : item)) })} />
       </> : null}
 
+      {section === 'tools' ? <View style={{ gap: 12 }}>
+        <Txt weight="600">Library tools on this Mac</Txt>
+        <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. You still choose files for each request. Provider software may have its own file access.</Txt>
+        {Object.entries(libraryTools).map(([id, label]) => {
+          const enabled = agent.tools?.includes(id)
+          return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Txt style={{ flex: 1 }}>{label}</Txt>
+            <Button testID={'tool-access-' + id} label={enabled ? 'Turn off' : 'Enable'} kind="soft"
+              disabled={busy || agent.toolVersion == null} onPress={async () => {
+                setBusy(true)
+                setError('')
+                try { await onTool(id, !enabled) }
+                catch (e) { setError(e instanceof Error ? e.message : 'Could not change access.') }
+                finally { setBusy(false) }
+              }} />
+          </View>
+        })}
+      </View> : null}
       {section === 'automations' ? <Automations files={agent.profile?.automations ?? []} /> : null}
     </Sheet>
   )

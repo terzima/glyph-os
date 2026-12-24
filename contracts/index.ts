@@ -30,6 +30,8 @@ export const modelLabel = (model: Model) => viaPaseo(model) ? 'Paseo · ' + mode
 export type Artifact = { library: string; name: string; revision?: string; sources?: ToolRequest['files']; edits?: string }
 export type TurnResult = { artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
+export const libraryTools = { read: 'Read documents', cut: 'Make a draft' } as const
+export type AgentImport = { name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
 export type Profile = {
   instructions: string
   skills: AgentSkill[]
@@ -38,7 +40,7 @@ export type Profile = {
   version: string
   error?: string
 }
-export type Agent = { id: string; name: string; role: string; avatar: string; profile?: Profile }
+export type Agent = { id: string; name: string; role: string; avatar: string; profile?: Profile; tools?: string[]; toolVersion?: number }
 export type Thread = { id: string; title: string; kind: 'dm' | 'chat' | 'project'; agentId: string | null; model: Model; sourceMessageId?: string; brief?: string; sourceIds?: string[] }
 export type Message = { result?: TurnResult; id: string; threadId: string; role: 'user' | 'assistant'; text: string; createdAt: number; model: Model; status: 'queued' | 'running' | 'completed' | 'canceled' | 'unknown' }
 export type Snapshot = { revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
@@ -47,6 +49,8 @@ export type Command = { id: string } & (
   | { type: 'send'; action?: ToolRequest; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
   | { type: 'create'; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }
+  | ({ type: 'importAgent' } & AgentImport)
+  | { type: 'setTool'; agentId: string; tool: string; enabled: boolean; version: number }
   | { type: 'addAgent'; name: string; role: string }
   | { type: 'profile'; agentId: string; version: string; name: string; role: string; avatar: string; instructions: string; skills: AgentSkill[] }
   | { type: 'cancel'; messageId: string }

@@ -9,6 +9,7 @@ type Props = {
   client: GlyphClient
   narrow: boolean
   onClose(): void
+  allowed?: string[]
   selection?: ToolRequest
   onPlay(id: string, file: ProjectFile): void
   onUse(value: ToolRequest): void
@@ -20,7 +21,7 @@ const reason = (failure: unknown, fallback: string) => failure instanceof Error 
 const accepts = (tool: Tool, name: string) => tool.extensions.some((extension) => name.toLowerCase().endsWith(extension))
 const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
 
-export function LibrarySheet({ client, narrow, onClose, selection, onUse, onPlay }: Props) {
+export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUse, onPlay }: Props) {
   const colors = useColors()
   const [info, setInfo] = useState<LibraryInfo>()
   const [toolId, setToolId] = useState(selection?.tool)
@@ -71,7 +72,7 @@ export function LibrarySheet({ client, narrow, onClose, selection, onUse, onPlay
     setError(problems.join('\n'))
   })
 
-  const tools = info?.tools ?? []
+  const tools = info?.tools.filter(t => !allowed || allowed.includes(t.id)) ?? []
   const tool = tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
   const unsupported = tool ? picked.filter(({ name }) => !accepts(tool, name)) : []
   const problem = !tool ? 'Choose a tool.'
@@ -121,7 +122,7 @@ export function LibrarySheet({ client, narrow, onClose, selection, onUse, onPlay
               <Txt weight="500">{label}</Txt>
             </Pressable>
           })}
-        </View> : <Txt testID="library-no-tools" tone="muted">No tools are available for these files.</Txt>}
+        </View> : <Txt testID="library-no-tools" tone="muted">{allowed?.length === 0 ? 'Enable Library tools in this agent’s Tools tab.' : 'No tools are available for these files.'}</Txt>}
 
         <DropZone disabled={!ready} onFiles={(files, folders) => void add(files, folders)} />
 

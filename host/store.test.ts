@@ -9,6 +9,7 @@ import type { TestContext } from 'node:test'
 import type { Snapshot } from '../contracts/index.ts'
 import { FakeProvider } from './provider.ts'
 import type { Evidence, RunInput } from './provider.ts'
+import { Profiles } from './profiles.ts'
 import { Store } from './store.ts'
 
 const model = 'Claude · Opus'
@@ -225,6 +226,7 @@ test('a v1 upgrade retains drafts and leaves a restorable v1 snapshot', t => {
   original.close()
   const store = new Store(path, new FakeProvider(':memory:'))
   assert.equal(store.snapshot().drafts['dm-doug'], 'Unsaved plan')
+  assert.deepEqual(store.snapshot().agents[0].tools, ['read','cut'])
   store.close()
   const backup = new DatabaseSync(join(directory, readdirSync(directory).find(file => file.endsWith('.backup'))!))
   assert.equal(backup.prepare('PRAGMA user_version').get()?.user_version, 1)
@@ -241,4 +243,32 @@ test('recover returns a committed receipt or prevents delayed delivery of that I
   assert.deepEqual(store.execute({ type: 'recover', id: late.id }), {})
   assert.throws(() => store.execute(late), { status: 409 })
   assert.equal(store.snapshot().messages.length, 2)
+})
+
+test('An import recovers staged files without inheriting access and rejects stale grants in projects', t => {
+  const {store} = setup(t)
+  const folder = mkdtempSync(join(tmpdir(), 'glyph-import-'))
+  t.after(() => rmSync(folder, {recursive: true}))
+  store.profiles = new Profiles(folder)
+  const command = {type: 'importAgent' as const, id: id(), name:'Kai', role:'Editor', avatar:'🎬',
+    instructions:'Review.', skills:[], tools:['cut','read']}
+  const seed = store.profiles.create(command)
+  const receipt = store.execute(command)
+  assert.deepEqual(store.execute(command), receipt)
+  assert.equal(store.snapshot().threads.find(th => th.id === receipt.threadId)?.agentId, seed.id)
+  const send = {type:'send', threadId:receipt.threadId, text:'Start', model}
+  const pending = store.execute({...send, id:id()})
+  const project = store.execute({type:'promote', id:id(), title:'Test', sourceMessageId:store.snapshot().messages.at(-2)!.id})
+  const grant = {type:'setTool', agentId:seed.id, tool:'read', enabled:true, version:0}
+  assert.throws(() => store.execute({...grant, id:id()}), /pending work/)
+  const forbidden = (tool:string, threadId?:string) => store.execute({...send, threadId, id:id(), model:'codex/test',
+    action:{tool, library:'library', files:[{name:'file', revision:'1'}]}})
+  assert.throws(() => forbidden('cut', receipt.threadId), /tool is off/)
+  assert.throws(() => forbidden('read', project.threadId), /tool is off/)
+  store.execute({id:id(), type:'cancel', messageId:pending.messageId})
+  store.pump()
+  store.execute({...grant, id:id()})
+  store.execute({...grant, id:id(), enabled:false, version:1})
+  assert.throws(() => store.execute({...grant, id:id()}), /access changed/)
+  assert.throws(() => forbidden('read', project.threadId), /tool is off/)
 })

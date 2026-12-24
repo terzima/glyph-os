@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import type { Agent, Command } from '../contracts/index.ts'
+import type { Agent, AgentImport, Command } from '../contracts/index.ts'
 
 export class ProfileError extends Error {
   status: number
@@ -153,32 +153,49 @@ export class Profiles {
     }
   }
 
-  // Seeds only when the folder is absent. A partial folder belongs to the owner and is reported, not repaired.
-  create(name: string, role: string): Agent {
-    const fields = valid({ name, role, avatar: '✨' }, 400)
-    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 45).replace(/^-|-$/g, '') || 'agent'
-    const seed = { id: base + '-' + randomUUID().slice(0, 8), ...fields }
-    this.ensure(seed, true)
+  create(command: Extract<Command, { type: 'addAgent' | 'importAgent' }>): Agent {
+    const imported = command.type === 'importAgent' ? command : undefined
+    const fields = valid({ name: command.name, role: command.role, avatar: imported?.avatar ?? '✨' }, 400)
+    const base = fields.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 45).replace(/^-|-$/g, '') || 'agent'
+    const suffix = createHash('sha256').update(command.id).digest('hex').slice(0, 16)
+    const seed = { id: base + '-' + suffix, ...fields }
+    this.ensure(seed, {
+      instructions: imported ? filled(imported.instructions, MAX.instructions, 'instructions', 400) : common.trim(),
+      skills: validSkills(imported?.skills ?? []),
+    })
     return seed
   }
 
-  private ensure(seed: Agent, creating = false) {
+  private ensure(seed: Agent, creating?: Pick<AgentImport, 'instructions' | 'skills'>) {
     if (!slug.test(seed.id)) throw new ProfileError(404, 'This agent has no profile')
     if (!isDirectory(this.root)) mkdirSync(this.root, { recursive: true, mode: 0o700 })
     const folder = join(this.root, seed.id)
     if (isDirectory(folder)) {
-      if (creating) throw new ProfileError(409, 'This agent folder already exists')
+      if (creating) {
+        // A crash after rename can leave the files in place before SQLite commits.
+        const prior = this.load(seed.id).agent
+        const skills = prior.profile!.skills
+        if (seed.name !== prior.name || seed.role !== prior.role || seed.avatar !== prior.avatar ||
+            prior.profile!.instructions !== creating.instructions || skills.length !== creating.skills.length ||
+            !creating.skills.every(s => skills.some(p => p.id === s.id && p.text === s.text))) {
+          throw new ProfileError(409, 'This agent folder already exists with different contents')
+        }
+      }
       return
     }
     if (!creating && !Object.hasOwn(defaults, seed.id)) throw new ProfileError(409, 'Restore this agent’s folder before continuing')
-    const { instructions, skill } = creating ? { instructions: common.trim(), skill: undefined } : defaults[seed.id as keyof typeof defaults]
+    const initial = defaults[seed.id as keyof typeof defaults]
+    const instructions = creating?.instructions ?? initial.instructions
+    const skills = creating?.skills ?? (initial.skill ? [initial.skill] : [])
     const stage = temporary(this.root)
     try {
-      if (skill) mkdirSync(join(stage, 'skills', skill.id), { recursive: true, mode: 0o700 })
       mkdirSync(join(stage, 'automations'), { recursive: true, mode: 0o700 })
       write(join(stage, 'AGENTS.md'), instructions)
       write(join(stage, 'agent.json'), `${JSON.stringify(valid(seed, 409), null, 2)}\n`)
-      if (skill) write(join(stage, 'skills', skill.id, 'SKILL.md'), skill.text)
+      for (const skill of skills) {
+        mkdirSync(join(stage, 'skills', skill.id), { recursive: true, mode: 0o700 })
+        write(join(stage, 'skills', skill.id, 'SKILL.md'), skill.text)
+      }
       renameSync(stage, folder)
       sync(this.root)
     } finally {

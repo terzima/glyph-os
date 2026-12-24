@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { models, livePrompt, providerFor } from '../contracts/index.ts'
+import { libraryTools, models, livePrompt, providerFor } from '../contracts/index.ts'
 import type { Agent, Command, Message, Model, Receipt, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
@@ -14,7 +14,7 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql', '002.sql']
+const migrations = ['001.sql', '002.sql', '003.sql']
 const CONTEXT_MESSAGES = 20
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
@@ -37,8 +37,8 @@ export class Store {
     this.db.exec(`PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON`)
     const { user_version: version } = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-    if (version === 1 && path !== ':memory:') {
-      this.db.prepare('VACUUM INTO ?').run(path + '.v1-' + randomUUID() + '.backup')
+    if (version > 0 && version < migrations.length && path !== ':memory:') {
+      this.db.prepare('VACUUM INTO ?').run(path + '.v' + version + '-' + randomUUID() + '.backup')
     }
     this.transaction(() => {
       if (version > migrations.length) throw new Error(`Database version ${version} is newer than this host`)
@@ -68,14 +68,18 @@ export class Store {
 
   snapshot(): Snapshot {
     const { revision } = this.db.prepare('SELECT revision FROM meta').get() as { revision: number }
-    const agents = this.db.prepare('SELECT id, name, role, avatar FROM agents ORDER BY seq').all() as unknown as Agent[]
+    const agents = this.db.prepare('SELECT id, name, role, avatar, tools, toolVersion FROM agents ORDER BY seq').all()
+      .map(({ tools, toolVersion, ...row }) => {
+        const seed = row as unknown as Agent
+        return { ...(this.profiles?.read(seed) ?? seed), tools: JSON.parse(String(tools)) as string[], toolVersion: Number(toolVersion) }
+      })
     const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds FROM threads ORDER BY seq')
       .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) =>
         (sourceMessageId ? { ...thread, sourceMessageId, ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}) } : thread) as unknown as Thread)
     const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status, result FROM messages ORDER BY seq')
       .all().map(({ result, ...m }) => result ? { ...m, result: JSON.parse(String(result)) } : m) as unknown as Message[]
     const drafts = this.db.prepare('SELECT threadId, text FROM drafts').all() as { threadId: string; text: string }[]
-    return { revision, agents: agents.map(a => this.profiles?.read(a) ?? a), threads, messages, drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
+    return { revision, agents, threads, messages, drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
   }
 
   execute(input: unknown): Receipt {
@@ -217,6 +221,9 @@ export class Store {
           const state = this.snapshot()
           const agent = state.agents.find(a => a.id === thread.agentId)
           const selected = command.action
+          if (selected && thread.agentId && !agent?.tools?.includes(selected.tool)) {
+            throw new CommandError(403, 'This Library tool is off for this agent. Check Tools in the agent settings.')
+          }
           if (selected?.baseline && !state.messages.some(message => {
             const a = message.result?.artifact
             return message.threadId === thread.id && a && selected.tool === 'cut' &&
@@ -288,12 +295,26 @@ export class Store {
           this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         }
         return { threadId: command.threadId }
+      case 'setTool': {
+        const row = this.db.prepare('SELECT tools,toolVersion FROM agents WHERE id = ?').get(command.agentId)
+        if (!row || row.toolVersion !== command.version) throw new CommandError(409, 'Tool access changed. Check the current settings.')
+        if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id=r.messageId JOIN threads t ON t.id=m.threadId
+            WHERE t.agentId=? AND r.phase!='done'`).get(command.agentId)) {
+          throw new CommandError(409, 'Finish or stop this agent’s pending work before changing access.')
+        }
+        const tools = new Set<string>(JSON.parse(String(row.tools)))
+        if (command.enabled) tools.add(command.tool)
+        else tools.delete(command.tool)
+        this.db.prepare('UPDATE agents SET tools=?, toolVersion=toolVersion+1 WHERE id=?').run(JSON.stringify([...tools]), command.agentId)
+        return {}
+      }
+      case 'importAgent':
       case 'addAgent': {
         if (!this.profiles) throw new CommandError(400, 'Profiles unavailable')
         if (this.snapshot().agents.some(agent => agent.name.toLowerCase() === command.name.toLowerCase())) {
           throw new CommandError(409, 'An agent already has this name.')
         }
-        const agent = this.profiles.create(command.name, command.role)
+        const agent = this.profiles.create(command)
         this.db.prepare('INSERT INTO agents(id,name,role,avatar) VALUES (?,?,?,?)').run(agent.id, agent.name, agent.role, agent.avatar)
         return { threadId: this.addThread(agent.name, 'dm', agent.id, models[0], null) }
       }
@@ -399,6 +420,14 @@ function parse(input: unknown): Command {
       return { id: id('id'), type, action, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
+    case 'setTool':
+      if (typeof fields.enabled !== 'boolean' || typeof fields.version !== 'number' || !Number.isSafeInteger(fields.version) ||
+          typeof fields.tool !== 'string' || !Object.hasOwn(libraryTools, fields.tool)) throw new CommandError(400, 'Invalid tool setting')
+      return { id: id('id'), type, agentId: id('agentId'), tool: fields.tool, enabled: fields.enabled, version: fields.version }
+    case 'importAgent':
+      if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')
+      return { id: id('id'), type, name: filled('name',60).trim(), role: filled('role',100).trim(),
+        avatar: filled('avatar',64), instructions: filled('instructions',16000), skills: fields.skills }
     case 'addAgent':
       return { id: id('id'), type, name: filled('name', 60).trim(), role: filled('role', 100).trim() }
     case 'profile':

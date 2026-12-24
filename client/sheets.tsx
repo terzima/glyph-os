@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
+import { ImportAgent } from './ImportAgent'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
 
 type SheetProps = { narrow: boolean; onClose(): void }
@@ -146,6 +147,7 @@ export function SettingsSheet({ brand, onBrand, onCreated, client, theme, agents
   client: GlyphClient; theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void; onAvatar(agentId: string): void
 }) {
   const colors = useColors()
+  const [importing, setImporting] = useState(false)
   const [title, setTitle] = useState(brand)
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
@@ -162,6 +164,16 @@ export function SettingsSheet({ brand, onBrand, onCreated, client, theme, agents
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not add this agent.') }
     finally { setBusy(false) }
   }
+  if (importing) return <Sheet title="Import agent" testID="import-sheet" tall {...sheet} onClose={() => { if (!busy) setImporting(false) }}>
+    <Txt size={13} tone="muted">Creates a local copy. Library tools start off. Only import trusted instructions. Provider software may have its own file access.</Txt>
+    <ImportAgent onCancel={() => setImporting(false)} onImport={async data => {
+      setBusy(true)
+      try {
+        const result = await client.submit({ ...data, type: 'importAgent' })
+        if (result.threadId) onCreated(result.threadId)
+      } finally { setBusy(false) }
+    }} />
+  </Sheet>
   return (
     <Sheet title="Settings" testID="settings-sheet" tall {...sheet}>
       <Txt weight="600">Workspace name on this device</Txt>
@@ -176,10 +188,11 @@ export function SettingsSheet({ brand, onBrand, onCreated, client, theme, agents
       <View style={{ gap: 2 }}>
         <Txt role="heading" size={12} weight="600" tone="muted" style={{ paddingHorizontal: 12, marginBottom: 4 }}>Agents</Txt>
         <Button label={adding ? 'Cancel new agent' : 'Add agent'} testID="add-agent" kind="soft" disabled={busy} onPress={() => setAdding(!adding)} />
+        {!adding && <Button label="Import agent folder" testID="import-open" disabled={busy} onPress={() => setImporting(true)} />}
         {adding ? <View style={{ gap: 8 }}>
           <TextInput testID="new-agent-name" aria-label="Agent name" placeholder="Name" placeholderTextColor={colors.muted} style={field} value={name} onChangeText={setName} maxLength={60} />
           <TextInput testID="new-agent-role" aria-label="Agent role" placeholder="Role" placeholderTextColor={colors.muted} style={field} value={role} onChangeText={setRole} maxLength={100} />
-          <Txt size={13} tone="muted">Creates a local profile and conversation. Customize instructions and skills next.</Txt>
+          <Txt size={13} tone="muted">Creates a local profile and conversation. Customize instructions and enable Library tools next.</Txt>
           {error ? <Txt role="alert" tone="accent">{error}</Txt> : null}
           <Button label="Create agent" testID="create-agent" kind="primary" disabled={busy || !name.trim() || !role.trim()} onPress={add} />
         </View> : null}

@@ -1,6 +1,6 @@
 {
   "productName": "Glyph OS",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "local.glyph.os",
   "build": { "frontendDist": "ui" },
   "app": {

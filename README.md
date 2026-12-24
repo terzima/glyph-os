@@ -27,6 +27,12 @@ Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/
 
 **Model & usage** totals completed live replies in the current thread. One project per deliverable keeps its costs together. Estimates are stored at reply time. Claude supplies an estimate when available. For supported Codex models we apply [standard API text rates](https://developers.openai.com/api/docs/pricing/) dated 2026-12-23 to measured tokens using the reported model or the selected ID. Unknown prices are excluded with coverage shown. These figures exclude external work and are not a bill.
 
+### Bring an agent from another workspace
+
+In **Settings → Import agent folder**, choose a trusted directory with a top-level `AGENTS.md`. Review the instructions, name, role and individual skills, then import. Glyph copies only the reviewed instructions, name, role, emoji and selected `skills/<id>/SKILL.md` texts. The original stays in place. Referenced scripts, other settings, automation files and credentials in unrelated fields are skipped. Check the text itself for secrets and unexpected instructions. Every selected skill goes into this agent’s live prompts.
+
+Open the agent’s avatar → **Tools**. New and imported agents start with Library tools off. Enable each tool separately. Changes take effect immediately across that agent’s chats and projects. Existing agents retain their previous tools on upgrade. Each request still requires choosing files. These controls govern Glyph Library actions only. They cannot restrict provider software or revoke information previously shared.
+
 ### Optional local Paseo connection
 
 Direct connections need no Paseo installation. To try the separate service from this checkout, install once and run the foreground launcher on the Mac.
@@ -48,7 +54,7 @@ Google users should select a personal account. The [quota check](https://antigra
 
 Closing the window keeps the host running. Quit with Command-Q. Reopen from the Dock to restore a hidden window. Data is local to `~/Library/Application Support/local.glyph.os`. The saved port preserves browser drafts and settings. If it stays busy, quit the conflicting process and reopen. For a separate trial use `GLYPH_TEST_DATA` with a new absolute directory when invoking the executable directly. Avoid editing the same draft on multiple clients. The last saved edit wins.
 
-On the first v1 database upgrade Glyph saves a local `glyph.sqlite.v1-*.backup` in the data folder. It contains private conversations. Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
+Before upgrading an existing database Glyph saves a local `glyph.sqlite.v<old-version>-*.backup` in the data folder. It contains private conversations. Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
 
 ## Repository map
 

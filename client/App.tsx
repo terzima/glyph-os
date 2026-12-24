@@ -291,12 +291,12 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
       {sheet?.kind === 'play' ? <ReviewSheet narrow={narrow} name={sheet.artifact.name} url={sheet.url}
         onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library' }) : closeSheet()}
         onReveal={() => reveal(sheet.artifact.library, sheet.artifact.name)} onInsert={insert}
-        onRevise={sheet.artifact.sources && sheet.artifact.edits && !action ? text => {
+        onRevise={(!agent || agent.tools?.includes('cut')) && sheet.artifact.sources && sheet.artifact.edits && !action ? text => {
           const { library, name, revision, edits, sources } = sheet.artifact
           select({ library, files: sources!, tool: 'cut', baseline: { name, revision: revision!, edits: edits! } })
           insert(text)
         } : undefined} /> : null}
-      {sheet?.kind === 'library' ? <LibrarySheet key={key} client={client} narrow={narrow} selection={action}
+      {sheet?.kind === 'library' ? <LibrarySheet allowed={agent?.tools} key={key} client={client} narrow={narrow} selection={action}
         onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true)}
         onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
@@ -317,6 +317,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
       {sheet?.kind === 'avatar' && editing ? (
         <AgentSheet key={editing.id}
           narrow={narrow} onClose={closeSheet} agent={editing} index={agents.indexOf(editing)}
+          onTool={(tool, enabled) => client.submit({ type: 'setTool', agentId: editing.id, tool, enabled, version: editing.toolVersion! })}
           onSave={async (action) => {
             await client.submit(action)
             setSheet((now) => (now === sheet ? (sheet.fromSettings ? { kind: 'settings' } : null) : now))
