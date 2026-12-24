@@ -21,3 +21,6 @@ export const pickFile: PickFile | null = (accept) => new Promise((resolve) => {
   document.body.appendChild(input)
   input.click()
 })
+
+/** Browsers offer Photos inside their own file picker. */
+export const pickVideo: PickFile | null = null

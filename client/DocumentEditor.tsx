@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react'
 import { Modal, TextInput, View } from 'react-native'
-import type { ProjectFile } from '../contracts'
+import type { Approval, ProjectFile } from '../contracts'
 import { Button, Txt, useColors } from './ui'
 
 export const MAX_TEXT = 64 * 1024
@@ -44,11 +44,15 @@ type Props = {
   /** Creates a new file. Rejects with a message written for people, and must never replace a file. */
   onSave(name: string, text: string): Promise<ProjectFile>
   onInsert(revision: Revision): void
+  /** The project's current approved document. */
+  approved?: Approval
+  /** Approves the exact saved text. */
+  onApprove?(revision: Revision): Promise<unknown>
   onBack(): void
   onClose(): void
 }
 
-export function DocumentEditor({ narrow, files, source, onSave, onInsert, onBack, onClose }: Props) {
+export function DocumentEditor({ narrow, files, source, onSave, onInsert, approved, onApprove, onBack, onClose }: Props) {
   const colors = useColors()
   const input = useRef<ComponentRef<typeof TextInput>>(null)
   // Text boxes only report \n, so a Windows file would otherwise look edited after an undo.
@@ -60,6 +64,7 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, onBack
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [leaving, setLeaving] = useState<'back' | 'close'>()
+  const [approving, setApproving] = useState(false)
 
   // Stable, because Modal calls onShow again whenever the function changes.
   const focusText = useCallback(() => input.current?.focus(), [])
@@ -102,6 +107,17 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, onBack
     } finally {
       setSaving(false)
     }
+  }
+  // Approve the file's own bytes, not the text box's line endings.
+  const exact = saved && (saved.file === source?.file ? source : saved)
+  const isApproved = Boolean(approved && exact && approved.name === exact.file.name && approved.text === exact.text)
+  const approve = async () => {
+    if (!exact || !onApprove) return
+    setApproving(true)
+    setError('')
+    try { await onApprove(exact) }
+    catch (failure) { setError(`Not approved. ${failure instanceof Error ? failure.message : ''}`) }
+    finally { setApproving(false) }
   }
   const suggest = () => {
     const current = name.slice(0, -ext.length)
@@ -152,6 +168,14 @@ export function DocumentEditor({ narrow, files, source, onSave, onInsert, onBack
               {problem ? <View style={row}>
                 <Txt role="status" testID="document-problem" size={13} tone="accent" style={{ flex: 1, minWidth: 160 }}>{problem}</Txt>
                 {duplicate ? <Button label="Use a free name" testID="document-name-suggest" onPress={suggest} /> : null}
+              </View> : null}
+              {onApprove ? <View style={row}>
+                <Txt role="status" testID="document-approval" size={13} tone="muted" style={{ flex: 1, minWidth: 160 }}>
+                  {isApproved ? `${dirty ? 'The saved version is approved' : 'Approved'} as document v${approved!.version}.`
+                    : approved ? `Approved document: ${approved.name} (v${approved.version}). Approving another replaces it and keeps the record.` : 'No approved document yet.'}
+                </Txt>
+                {isApproved ? null : <Button kind="soft" label={approving ? 'Approving…' : 'Approve this version'} testID="document-approve"
+                  disabled={!exact?.text.trim() || dirty || saving || approving} onPress={() => void approve()} />}
               </View> : null}
               <View style={row}>
                 <Txt role="status" testID="document-status" size={13} tone="muted" style={narrow ? { width: '100%' } : { flex: 1, minWidth: 160 }}>

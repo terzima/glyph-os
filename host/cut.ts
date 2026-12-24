@@ -1,4 +1,4 @@
-// Renders a first cut from project videos with the local FFmpeg. Originals are only ever read.
+// Renders a first cut from project videos and samples still frames with the local FFmpeg. Originals are only ever read.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
@@ -8,8 +8,10 @@ import { extname, join } from 'node:path'
 import { FileError, publish } from './files.ts'
 
 const MAX = { clips: 100, seconds: 600, name: 200, report: 64 * 1024 }
+const SAMPLE = { frames: 24, perClip: 12, perSecond: 2, side: 768, bytes: 512 * 1024 }
 const MIN_CLIP = 0.1
 const RENDER_MS = 30 * 60_000
+const SAMPLE_MS = 2 * 60_000
 const FPS = 30
 const RATE = 48_000
 const sizes = { vertical: [1080, 1920], landscape: [1920, 1080], square: [1080, 1080] } as const
@@ -20,6 +22,7 @@ const videoTypes: Record<string, string> = {
 
 type Clip = { file: string; start: number; end: number }
 type Plan = { aspect: keyof typeof sizes; clips: Clip[] }
+export type Frame = { source: number; at: number; image: Buffer }
 type Tools = { ffmpeg: string; ffprobe: string }
 
 export async function renderCut(
@@ -43,6 +46,46 @@ export async function renderCut(
     throw error instanceof FileError ? error : new FileError(500, 'The draft could not be rendered or saved')
   } finally {
     await rm(work, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Small JPEG stills spread evenly over each video, in source order. They stay in memory. */
+export async function sampleFrames(folder: string, sources: string[], signal: AbortSignal): Promise<Frame[]> {
+  signal.throwIfAborted()
+  if (!sources.length || sources.length > SAMPLE.frames) throw new FileError(400, `Frames can be sampled from 1 to ${SAMPLE.frames} videos`)
+  for (const [index, file] of sources.entries()) checkName(file, `Clip ${index + 1}`)
+  const tools = { ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe') }
+  const expired = AbortSignal.timeout(SAMPLE_MS)
+  const stop = AbortSignal.any([signal, expired])
+  const limit = Math.min(SAMPLE.perClip, Math.floor(SAMPLE.frames / sources.length))
+  const frames: Frame[] = []
+  try {
+    if (!(await lstat(folder)).isDirectory()) throw new FileError(409, 'A link or file is where the project folder belongs')
+    for (const [index, name] of sources.entries()) {
+      const label = `Clip ${index + 1}`
+      const path = join(folder, name)
+      const { video, duration } = await probe(tools, path, label, stop)
+      if (!video || !duration) throw new FileError(422, `${label}: this file has no readable video`)
+      const count = Math.min(limit, Math.ceil(duration * SAMPLE.perSecond))
+      for (let shot = 0; shot < count; shot++) {
+        const at = Number(((shot + 0.5) * duration / count).toFixed(3))
+        const failed = `${label}: the picture at ${at.toFixed(2)} s could not be read`
+        const file = await source(path, label)
+        try {
+          const image = await run(tools.ffmpeg, frameArgs(name, at, video), stop, file.fd, failed, SAMPLE.bytes)
+          // FFmpeg also succeeds when it finds no picture.
+          if (!image.length) throw new FileError(422, failed)
+          frames.push({ source: index + 1, at, image })
+        } finally {
+          await file.close()
+        }
+      }
+    }
+    return frames
+  } catch (error) {
+    signal.throwIfAborted()
+    if (expired.aborted) throw new FileError(504, 'Sampling frames took too long')
+    throw error instanceof FileError ? error : new FileError(500, 'Frames could not be sampled')
   }
 }
 
@@ -135,15 +178,8 @@ const quiet = ['-nostdin', '-v', 'error']
 
 // Every value below is a checked number or a constant. Nothing from the plan reaches FFmpeg as text.
 function clipArgs(file: string, start: number, frames: number, { video, audio }: Media, width: number, height: number, part: string) {
-  const { index, space, transfer, tall } = video!
-  const hdr = transfer === 'arib-std-b67' || transfer === 'smpte2084'
   const picture = [
-    // Holds the frame on screen at the cut, even in screen recordings that skip unchanged frames.
-    `fps=${FPS}:start_time=0`,
-    // `dar` covers rotation and non-square pixels.
-    `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'`
-      + `${!space && tall ? ':in_color_matrix=bt709' : ''}:out_color_matrix=bt709:out_range=tv`
-      + `${hdr ? ':out_primaries=bt709:out_transfer=bt709' : ''}`,
+    ...fit(video!, width, height, 'out_color_matrix=bt709:out_range=tv'),
     'format=yuv420p',
     `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
     'setsar=1',
@@ -156,16 +192,40 @@ function clipArgs(file: string, start: number, frames: number, { video, audio }:
     'apad', `atrim=end_sample=${frames * (RATE / FPS)}`,
   ]
   return [
-    ...quiet,
-    // The open file is stdin and `fd` the only protocol, so a crafted file cannot open paths or URLs.
-    '-protocol_whitelist', 'fd', '-format_whitelist', videoTypes[extname(file).toLowerCase()],
-    '-noaccurate_seek', '-ss', start.toFixed(3), '-i', 'fd:',
+    ...quiet, ...inputAt(file, start),
     ...(audio ? [] : ['-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=stereo`]),
-    '-map', `0:${index}`, '-map', audio ? `0:${audio.index}` : '1:a',
+    '-map', `0:${video!.index}`, '-map', audio ? `0:${audio.index}` : '1:a',
     '-vf', picture.join(','), '-af', sound.join(','), '-frames:v', String(frames),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '8M', '-bufsize', '16M', '-c:a', 'pcm_s16le',
     // Phone footage carries its location in metadata.
     '-map_metadata', '-1', '-map_chapters', '-1', '-video_track_timescale', '30000', '-f', 'mov', part,
+  ]
+}
+
+// The same seek and filters as a render, so a still shows what a cut at that time starts on.
+function frameArgs(file: string, at: number, video: Video) {
+  // JPEG readers assume BT.601 at full range.
+  const picture = [...fit(video, SAMPLE.side, SAMPLE.side, 'out_color_matrix=bt601:out_range=pc'), 'format=yuvj420p', 'setsar=1']
+  return [
+    ...quiet, ...inputAt(file, at), '-map', `0:${video.index}`, '-vf', picture.join(','), '-frames:v', '1',
+    '-c:v', 'mjpeg', '-q:v', '4', '-map_metadata', '-1', '-f', 'image2pipe', 'pipe:1',
+  ]
+}
+
+const inputAt = (file: string, at: number) => [
+  // The open file is stdin and `fd` the only protocol, so a crafted file cannot open paths or URLs.
+  '-protocol_whitelist', 'fd', '-format_whitelist', videoTypes[extname(file).toLowerCase()],
+  '-noaccurate_seek', '-ss', at.toFixed(3), '-i', 'fd:',
+]
+
+function fit({ space, transfer, tall }: Video, width: number, height: number, output: string) {
+  const hdr = transfer === 'arib-std-b67' || transfer === 'smpte2084'
+  return [
+    // Holds the frame on screen at the cut, even in screen recordings that skip unchanged frames.
+    `fps=${FPS}:start_time=0`,
+    // `dar` covers rotation and non-square pixels.
+    `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'`
+      + `${!space && tall ? ':in_color_matrix=bt709' : ''}:${output}${hdr ? ':out_primaries=bt709:out_transfer=bt709' : ''}`,
   ]
 }
 
@@ -189,14 +249,18 @@ function checked(value: unknown, sources: string[]): Plan {
     }
     total += end - start
     const file = sources[(source as number) - 1]
-    if (typeof file !== 'string' || !file || Buffer.byteLength(file) > MAX.name || /^\.|[/\\:\p{Cc}]/u.test(file)) {
-      throw new FileError(400, `${label}: this filename is not supported`)
-    }
-    if (!Object.hasOwn(videoTypes, extname(file).toLowerCase())) throw new FileError(415, `${label}: this is not a supported video type`)
+    checkName(file, label)
     return { file, start, end }
   })
   if (total > MAX.seconds) throw new FileError(400, `A cut can be at most ${MAX.seconds / 60} minutes long`)
   return { aspect, clips }
+}
+
+function checkName(file: unknown, label: string) {
+  if (typeof file !== 'string' || !file || Buffer.byteLength(file) > MAX.name || /^\.|[/\\:\p{Cc}]/u.test(file)) {
+    throw new FileError(400, `${label}: this filename is not supported`)
+  }
+  if (!Object.hasOwn(videoTypes, extname(file).toLowerCase())) throw new FileError(415, `${label}: this is not a supported video type`)
 }
 
 // Unknown fields are refused: ignoring a requested effect would look like success.
@@ -232,18 +296,19 @@ async function source(path: string, label: string) {
 }
 
 type Media = Awaited<ReturnType<typeof probe>>
+type Video = NonNullable<Media['video']>
 
 async function probe(tools: Tools, path: string, label: string, signal: AbortSignal) {
   const file = await source(path, label)
   const unreadable = `${label}: this file could not be read as video`
   let data: any
   try {
-    data = JSON.parse(await run(tools.ffprobe, [
+    data = JSON.parse((await run(tools.ffprobe, [
       '-v', 'error', '-protocol_whitelist', 'fd', '-format_whitelist', videoTypes[extname(path).toLowerCase()], '-max_streams', '32',
       '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height,duration,nb_frames,channels,color_space,color_transfer'
         + ':stream_disposition=attached_pic',
       '-of', 'json', 'fd:',
-    ], signal, file.fd, unreadable))
+    ], signal, file.fd, unreadable)).toString('utf8'))
   } finally {
     await file.close()
   }
@@ -263,21 +328,23 @@ async function probe(tools: Tools, path: string, label: string, signal: AbortSig
 }
 
 // Settles only after the process has exited, so cleanup never races a writer.
-function run(program: string, args: string[], signal: AbortSignal, input: number | 'ignore', failed: string) {
-  return new Promise<string>((resolve, reject) => {
+function run(program: string, args: string[], signal: AbortSignal, input: number | 'ignore', failed: string, limit = MAX.report) {
+  return new Promise<Buffer>((resolve, reject) => {
     signal.throwIfAborted()
     const child = spawn(program, args, { cwd: '/', env: {}, stdio: [input, 'pipe', 'ignore'], killSignal: 'SIGKILL', signal })
-    let output = ''
+    const output: Buffer[] = []
+    let size = 0
     let failure: Error | undefined
-    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
-      output += chunk
-      if (output.length > MAX.report) child.kill('SIGKILL')
+    child.stdout!.on('data', (chunk: Buffer) => {
+      output.push(chunk)
+      size += chunk.length
+      if (size > limit) child.kill('SIGKILL')
     })
     child.on('error', error => { failure = error })
     child.on('close', code => {
       if (failure) reject(failure)
       else if (code !== 0) reject(new FileError(422, failed))
-      else resolve(output)
+      else resolve(Buffer.concat(output))
     })
   })
 }

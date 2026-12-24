@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { renderCut } from './cut.ts'
+import { renderCut, sampleFrames } from './cut.ts'
 
 const bin = ['/opt/homebrew/bin', '/usr/local/bin'].find(path => existsSync(`${path}/ffmpeg`) && existsSync(`${path}/ffprobe`))
 const skip = bin ? false : 'ffmpeg is not installed'
@@ -111,6 +111,31 @@ test('cuts inside a long unchanged frame and converts HDR', { skip }, async () =
   assert.equal(streams(name).video.color_transfer, 'bt709')
 })
 
+test('samples small stills that match their timestamps', { skip }, async () => {
+  const files = readdirSync(folder).sort()
+  const frames = await sampleFrames(folder, ['wide.mov', "it's a phone.mp4", 'screen.mp4'], signal)
+  assert.deepEqual(frames.slice(0, 8).map(({ source, at }) => [source, at]),
+    [[1, 0.25], [1, 0.75], [1, 1.25], [1, 1.75], [1, 2.25], [1, 2.75], [2, 0.25], [2, 0.75]])
+  const see = (index: number, x: number, y: number) => {
+    writeFileSync(join(folder, 'still.jpg'), frames[index].image)
+    try { return pixel('still.jpg', 0, x, y) } finally { rmSync(join(folder, 'still.jpg')) }
+  }
+  for (const [index, colour] of [[0, [255, 0, 0]], [3, [0, 255, 0]], [5, [0, 0, 255]]] as const) near(see(index, 380, 200), [...colour])
+  // The phone clip stands upright.
+  near(see(6, 200, 40), [255, 0, 0])
+  near(see(6, 200, 700), [0, 0, 255])
+  // The screen recording shows the frame that was still on screen, not the next one.
+  for (const [index, { source, at }] of frames.entries()) if (source === 3 && at > 1.1 && at < 3.9) near(see(index, 380, 200), [0, 255, 0])
+  assert.ok(frames.some(({ source, at }) => source === 3 && at > 1.1 && at < 3.9))
+
+  const many = await sampleFrames(folder, Array(12).fill('wide.mov'), signal)
+  assert.equal(many.length, 24)
+  assert.ok(many.every(({ image }) => image.length <= 512 * 1024))
+  assert.deepEqual(readdirSync(folder).sort(), files, 'nothing is written beside the originals')
+  await assert.rejects(sampleFrames(folder, ['wide.mov'], AbortSignal.abort()), { name: 'AbortError' })
+  await assert.rejects(sampleFrames(folder, Array(25).fill('wide.mov'), signal), status(400))
+})
+
 test('refuses unsafe or impossible plans without leaving files', { skip }, async () => {
   writeFileSync(join(folder, 'list.mp4'), "ffconcat version 1.0\nfile 'wide.mov'\n")
   symlinkSync('wide.mov', join(folder, 'link.mov'))
@@ -137,6 +162,9 @@ test('refuses unsafe or impossible plans without leaving files', { skip }, async
   await refuse(only, 409, undefined, ['pipe.mov'])
   await refuse(only, 422, undefined, ['list.mp4'])
   await refuse({ aspect: 'square', clips: [{ ...clip, end: 3 }] }, 422, /damaged/, ['cut off.mov'])
+  for (const [name, code] of [['../wide.mov', 400], ['list.m3u8', 415], ['missing.mov', 404], ['link.mov', 409], ['pipe.mov', 409], ['list.mp4', 422], ['cut off.mov', 422]] as const) {
+    await assert.rejects(sampleFrames(folder, [name], signal), status(code), name)
+  }
   assert.deepEqual(readdirSync(folder).sort(), files)
 })
 

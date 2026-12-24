@@ -184,6 +184,31 @@ test('each turn rechecks the account, isolates the CLI and keeps the prompt off 
   }
 })
 
+test('attaches images to Codex only, as private files removed after the turn', async t => {
+  await t.test('codex', async t => {
+    const cli = fake(t, 'codex', signedIn.codex, { stdout: codexReply })
+    await runChat('codex', 'Look', signal, 'gpt-test')
+    const plain = cli.calls().at(-1)
+    await runChat('codex', 'Look', signal, 'gpt-test', [Buffer.from('one'), Buffer.from('two')])
+    const call = cli.calls().at(-1)
+    assert.deepEqual(call.args, ['exec', '--image=image-1.jpg', '--image=image-2.jpg', ...plain.args.slice(1)])
+    assert.equal(call.input, 'Look')
+    assert.deepEqual(plain.files, [])
+    assert.deepEqual(call.files, ['image-1.jpg', 'image-2.jpg'])
+    assert.ok(!existsSync(call.cwd))
+  })
+  await t.test('a signed-out account never gets images on disk', async t => {
+    const cli = fake(t, 'codex', { code: 1, stderr: 'Not logged in\n' })
+    await assert.rejects(runChat('codex', 'Look', signal, undefined, [Buffer.from('one')]), /not available/)
+    assert.deepEqual(cli.calls().map(call => call.files), [[]])
+  })
+  await t.test('claude', async t => {
+    const cli = fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify(claudeReply) })
+    await assert.rejects(runChat('claude', 'Look', signal, undefined, [Buffer.from('one')]), /Only Codex/)
+    assert.deepEqual(cli.calls(), [])
+  })
+})
+
 test('does not send the prompt without a usable subscription', async t => {
   for (const [provider, name, status] of [
     ['codex', 'codex', { stderr: 'Logged in using an API key - sk-test\n' }],
@@ -242,5 +267,5 @@ test('losing the host stops the active CLI group', { timeout: 15000 }, async t =
   await exit
   await sleep(300)
   for (const id of [pid, helper]) assert.throws(() => process.kill(id, 0), { code: 'ESRCH' })
-  rmSync(cwd, { recursive: true, force: true })
+  assert.equal(existsSync(cwd), false)
 })

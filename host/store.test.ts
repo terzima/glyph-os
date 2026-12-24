@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { livePrompt, contextMemory } from '../contracts/index.ts'
+import { livePrompt, contextMemory, currentApprovals } from '../contracts/index.ts'
 import type { Snapshot } from '../contracts/index.ts'
 import { FakeProvider } from './provider.ts'
 import type { Evidence, RunInput } from './provider.ts'
@@ -306,4 +306,205 @@ test('J03: a handoff keeps workspace and scoped rules but an unrelated chat cann
   c.store.pump()
   assert.equal(messageIn(c.store.snapshot(),queued.messageId).status,'canceled')
   assert.equal(launches(c.provider).some(run=>run.runId===queued.messageId),false)
+})
+
+function project(c: ReturnType<typeof setup>) {
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Plan', model })
+  c.finish()
+  return c.store.execute({ id: id(), type: 'promote', sourceMessageId: messageId, title: 'Launch' }).threadId!
+}
+
+test('J03 / J05: superseding an approved document keeps the exact earlier text and rejects a stale approval', t => {
+  const c = setup(t)
+  const threadId = project(c)
+  const first = { type: 'approve', kind: 'document', threadId, version: 0, name: 'Script.md', text: '# One\r\nKeep  this\n' }
+  const second = { ...first, version: 1, name: 'Script v2.md', text: '# Two\n' }
+  const command = { ...first, id: id() }
+  const receipt = c.store.execute(command)
+  assert.deepEqual(c.store.execute(command), receipt)
+  c.store.execute({ ...first, id: id() })
+  assert.equal(c.store.snapshot().approvals.length, 1)
+  c.store.execute({ ...second, id: id() })
+  assert.throws(() => c.store.execute({ ...first, id: id(), version: 1, text: 'Late' }), { status: 409 })
+  assert.throws(() => c.store.execute({ ...first, id: id(), threadId: 'dm-doug' }), { status: 400 })
+  assert.throws(() => c.store.execute({ ...first, id: id(), version: 2, text: '€'.repeat(30_000) }), { status: 400 })
+  c.restart()
+
+  assert.deepEqual(c.store.db.prepare('SELECT version, name, text FROM approvals ORDER BY version').all().map(row => ({ ...row })),
+    [{ version: 1, name: first.name, text: first.text }, { version: 2, name: second.name, text: second.text }])
+  const state = c.store.snapshot()
+  assert.deepEqual(state.approvals.map(a => a.text), [undefined, second.text])
+  assert.deepEqual(currentApprovals(state.approvals, threadId).map(a => a.version), [2])
+
+  const agent = state.agents.find(a => a.id === 'doug')
+  const prompt = (thread: string, approvals = state.approvals) => livePrompt('codex/test', 'Continue', agent,
+    state.threads.find(th => th.id === thread), state.messages, 'fresh', [], approvals)
+  assert.ok(prompt(threadId).includes(JSON.stringify(second.text)))
+  assert.doesNotMatch(prompt(threadId), /Keep {2}this/)
+  assert.doesNotMatch(prompt('dm-doug'), /approved baseline/)
+  const send = { type: 'send', threadId, model: 'codex/test', text: 'Continue', history: 'fresh' }
+  assert.throws(() => c.store.execute({ ...send, id: id(), confirmedPrompt: prompt(threadId, []) }), /latest context/)
+  c.store.execute({ ...send, id: id(), confirmedPrompt: prompt(threadId) })
+})
+
+test('J05: a cut approval needs the exact completed draft from its own project and survives a newer cut', t => {
+  const c = setup(t)
+  const threadId = project(c)
+  const cut = (name: string, revision: string) => {
+    const artifact = { library: 'library', name, revision, edits: 'edits-' + revision, sources: [{ name: 'clip.mp4', revision: 'c1' }] }
+    const { messageId } = c.store.execute({ id: id(), type: 'send', threadId, text: 'Cut', model })
+    c.store.pump()
+    c.store.observe(messageId!, { state: 'completed', text: 'Saved', result: { artifact } })
+    return { artifact, messageId }
+  }
+  const one = cut('Draft-1.mp4', 'r1')
+  const approve = { type: 'approve', kind: 'cut', threadId, version: 0, library: 'library', name: 'Draft-1.mp4', revision: 'r1' }
+  assert.throws(() => c.store.execute({ ...approve, id: id(), revision: 'r2' }), /made in this project/)
+  const other = c.store.execute({ id: id(), type: 'promote', title: 'Other', sourceMessageId: one.messageId }).threadId
+  assert.throws(() => c.store.execute({ ...approve, id: id(), threadId: other }), /made in this project/)
+  assert.deepEqual(c.store.snapshot().approvals, [])
+
+  c.store.execute({ ...approve, id: id() })
+  const two = cut('Draft-2.mp4', 'r2')
+  assert.equal(currentApprovals(c.store.snapshot().approvals, threadId)[0].revision, 'r1')
+  c.store.execute({ ...approve, id: id(), version: 1, name: 'Draft-2.mp4', revision: 'r2' })
+  c.restart()
+  assert.deepEqual(c.store.snapshot().approvals.map(({ version, artifact, sourceId }) => ({ version, artifact, sourceId })),
+    [{ version: 1, artifact: one.artifact, sourceId: one.messageId }, { version: 2, artifact: two.artifact, sourceId: two.messageId }])
+})
+
+test('Only the requested specialist gets the isolated question, with no files or inherited history', t => {
+  const c = setup(t)
+  const state = c.store.snapshot()
+  const thread = state.threads.find(th => th.id === 'dm-doug')
+  const specialist = state.agents.find(a => a.id === 'lola')!
+  const text = 'Check the hook'
+  const confirmedPrompt = livePrompt('codex/test', text, state.agents.find(a => a.id === 'doug'), thread, [])
+  const send = {type:'send',threadId:'dm-doug',model:'codex/test',text,confirmedPrompt}
+  const consult = {agentId:'lola', version:specialist.profile?.version ?? '', model:'claude/test'}
+  for (const agentId of ['doug','unknown']) {
+    assert.throws(() => c.store.execute({...send,id:id(),consult:{...consult,agentId}}), /specialist/)
+  }
+  assert.throws(() => c.store.execute({...send,id:id(),consult,action:{}}), /without Library/)
+  const action = {tool:'cut',visuals:true,library:'example',files:[{name:'clip.mp4',revision:'1'}]}
+  for (const override of [{model:'claude/test'}, {model:'paseo/codex/test'}, {action:{...action,tool:'read'}}, {action:{...action,visuals:'true'}}]) {
+    assert.throws(() => c.store.execute({...send,id:id(),action,...override}), /select files again/)
+  }
+  c.store.execute({...send,id:id(),consult})
+  c.store.pump()
+  const [{input}] = launches(c.provider)
+  assert.equal(input.specialist?.model, consult.model)
+  assert.equal(input.specialist?.prompt,livePrompt('claude/test',text,specialist,undefined,[],'fresh'))
+  assert.equal(input.action,undefined)
+})
+
+const workOf = (c: ReturnType<typeof setup>, threadId: string) => c.store.snapshot().threads.find(th => th.id === threadId)!.work
+/** What a device would submit from the project it currently shows. */
+const seen = (c: ReturnType<typeof setup>, threadId: string) => ({
+  id: id(), threadId, version: workOf(c, threadId)?.version ?? 0,
+  throughId: c.store.snapshot().messages.filter(m => m.threadId === threadId).at(-1)!.id,
+})
+
+test('J03: a finished project starts fresh with its outcome, approvals and memory but not the old transcript', t => {
+  const c = setup(t)
+  const threadId = project(c)
+  const live = (text: string) => {
+    const state = c.store.snapshot()
+    const thread = state.threads.find(th => th.id === threadId)
+    const confirmedPrompt = livePrompt('codex/test', text, state.agents.find(a => a.id === thread!.agentId), thread, state.messages,
+      'all', contextMemory(state.memories, thread), state.approvals)
+    const { messageId } = c.store.execute({ id: id(), type: 'send', threadId, model: 'codex/test', text, history: 'all', confirmedPrompt })
+    c.provider.launch = () => {}
+    c.provider.lookup = () => ({ state: 'completed', text: 'Reply to ' + text })
+    c.store.pump()
+    return confirmedPrompt
+  }
+  c.store.execute({ id: id(), type: 'approve', kind: 'document', threadId, version: 0, name: 'Script.md', text: 'Approved words' })
+  c.store.execute({ id: id(), type: 'memory', version: 0, kind: 'decision', scope: 'project', target: threadId, status: 'active', text: 'Preserve ending' })
+  live('Cedar')
+  assert.match(live('Birch'), /Reply to Cedar/)
+  const before = c.store.snapshot()
+  const folder = c.store.projectFolder(threadId)
+
+  c.store.execute({ ...seen(c, threadId), type: 'finish', outcome: ' Shipped the first cut ' })
+  c.restart()
+  assert.equal(workOf(c, threadId)?.archived, true)
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'fresh' })
+  const after = c.store.snapshot()
+  assert.deepEqual([after.messages, after.approvals, after.memories, after.drafts, c.store.projectFolder(threadId)],
+    [before.messages, before.approvals, before.memories, before.drafts, folder])
+  const fresh = live('Maple')
+  for (const kept of [/Shipped the first cut/, /Approved words/, /Preserve ending/]) assert.match(fresh, kept)
+  assert.doesNotMatch(fresh, /Cedar|Birch/)
+  assert.match(live('Next'), /Reply to Maple/)
+
+  // Each undo returns to the state before that finish, not to the whole transcript.
+  c.store.execute({ ...seen(c, threadId), type: 'finish', outcome: 'Second outcome' })
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'restore' })
+  assert.deepEqual([workOf(c, threadId)?.archived, workOf(c, threadId)?.outcome], [false, 'Shipped the first cut'])
+  const undone = live('Oak')
+  assert.match(undone, /Reply to Maple/)
+  assert.doesNotMatch(undone, /Reply to Cedar|Second outcome/)
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'restore' })
+  assert.equal(workOf(c, threadId)?.outcome, undefined)
+  assert.match(live('Elm'), /Reply to Cedar/)
+  assert.deepEqual(workOf(c, threadId)?.finished.map(f => f.outcome), ['Shipped the first cut', 'Second outcome'])
+})
+
+test('J03: archiving alone keeps context, and a finish also limits simulated replies', t => {
+  const c = setup(t)
+  const threadId = project(c)
+  const send = (text: string) => {
+    const { messageId } = c.store.execute({ id: id(), type: 'send', threadId, text, model })
+    c.finish()
+    return launches(c.provider).find(run => run.runId === messageId)!.input.messages.map(m => m.text).join('\n')
+  }
+  send('Cedar')
+  c.store.execute({ id: id(), type: 'draft', threadId, text: 'Unsent' })
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'archive' })
+  const count = c.store.snapshot().messages.length
+  assert.throws(() => c.store.execute({ id: id(), type: 'send', threadId, text: 'Late', model }), /archived/)
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'unarchive' })
+  c.finish()
+  // Reopening neither sends the saved draft nor revives the refused message.
+  assert.equal(c.store.snapshot().messages.length, count)
+  assert.equal(c.store.snapshot().drafts[threadId], 'Unsent')
+  assert.match(send('Birch'), /Cedar/)
+
+  c.store.execute({ ...seen(c, threadId), type: 'finish', outcome: 'Done' })
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'unarchive' })
+  assert.equal(send('Maple'), 'Maple')
+})
+
+test('finishing waits for active work and rejects what another device has not seen', t => {
+  const c = setup(t)
+  const threadId = project(c)
+  const finish = (fields = {}) => ({ ...seen(c, threadId), type: 'finish', outcome: 'Done', ...fields })
+  const stale = finish()
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId, text: 'Go', model })
+  for (const phase of ['queued', 'launching', 'attached', 'reconcile', 'canceling']) {
+    c.store.db.prepare('UPDATE runs SET phase = ? WHERE messageId = ?').run(phase, messageId!)
+    assert.throws(() => c.store.execute(finish()), /current response/, phase)
+    assert.throws(() => c.store.execute({ ...seen(c, threadId), type: 'project', action: 'archive' }), /current response/, phase)
+  }
+  c.store.db.prepare("UPDATE runs SET phase = 'queued' WHERE messageId = ?").run(messageId!)
+  c.finish()
+  assert.throws(() => c.store.execute(stale), /New messages/)
+  for (const bad of [{ outcome: ' ' }, { outcome: 'x'.repeat(4001) }, { version: -1 }, { threadId: 'dm-doug' }]) {
+    assert.throws(() => c.store.execute(finish(bad)), { status: 400 })
+  }
+  assert.equal(workOf(c, threadId), undefined)
+
+  const command = finish()
+  const receipt = c.store.execute(command)
+  assert.deepEqual(c.store.execute(command), receipt)
+  c.store.execute({ ...command, id: id() })
+  assert.equal(workOf(c, threadId)?.version, 1)
+  assert.throws(() => c.store.execute({ ...command, id: id(), outcome: 'Other' }), /another device/)
+
+  const reopen = { ...seen(c, threadId), type: 'project', action: 'unarchive' }
+  c.store.execute(reopen)
+  c.store.execute({ ...seen(c, threadId), type: 'project', action: 'archive' })
+  assert.throws(() => c.store.execute({ ...reopen, id: id() }), /another device/)
+  assert.equal(workOf(c, threadId)?.archived, true)
 })

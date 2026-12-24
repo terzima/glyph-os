@@ -1,5 +1,7 @@
 # Reuse register
 
+Native clients use pinned MIT Expo modules for Files (document-picker), Photos (image-picker), disk-backed upload (file-system), foreground transfers (keep-awake) and microphone capture (audio). Keep uploads in the foreground and verify cancellation, temporary-copy cleanup and original preservation when upgrading.
+
 The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed.
 
 No upstream application code has been adopted or vendored in the product repository. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.

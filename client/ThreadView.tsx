@@ -31,6 +31,7 @@ type MessagesProps = {
 
 export function Messages({ messages, pending, agent, offline, empty, projectFor, onOpenProject, onCancel, onReveal, onReview }: MessagesProps) {
   const scroll = useRef<ScrollViewInstance>(null)
+  const [evidence, showEvidence] = useState<string>()
   const pinned = useRef(true)
 
   const action = (message: Message) => {
@@ -65,6 +66,11 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
+              {result?.advice && <>
+                <Button label={(evidence === message.id ? 'Hide' : 'View') + ' advice · ' + result.advice.name + ' · ' + result.advice.model}
+                  testID="consult-evidence" onPress={() => showEvidence(evidence === message.id ? undefined : message.id)} />
+                {evidence === message.id && <Txt selectable>{result.advice.text}</Txt>}
+              </>}
               {result?.artifact?.revision ? <Button kind="soft" label="Review draft" testID="review-artifact"
                 onPress={() => onReview(result.artifact!)} /> : null}
               {host && result?.artifact ? <Button label="Show in Finder" tone="accent" testID="show-artifact"

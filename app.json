@@ -2,10 +2,14 @@
   "expo": {
     "name": "Glyph OS",
     "slug": "glyph-os",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "ios": { "supportsTablet": true, "bundleIdentifier": "local.glyph.os.mobile" },
     "android": { "package": "local.glyph.os.mobile" },
-    "plugins": ["expo-secure-store"],
+    "plugins": [
+      "expo-secure-store",
+      ["expo-image-picker", { "photosPermission": "Choose videos to add to Glyph.", "cameraPermission": false, "microphonePermission": "Dictate messages for transcription on your Glyph host." }],
+      ["expo-audio", { "microphonePermission": "Dictate messages for transcription on your Glyph host.", "enableBackgroundRecording": false, "enableBackgroundPlayback": false }]
+    ],
     "platforms": ["ios", "android", "web"],
     "web": { "bundler": "metro", "output": "single", "favicon": "./desktop/icons/icon.png" }
   }

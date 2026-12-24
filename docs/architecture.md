@@ -4,7 +4,7 @@
 
 ## One product, explicit owners
 
-One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. The local runtime routes demo labels to a fake provider and live labels to each provider’s CLI. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. A paired device can connect while the Mac app runs. Unattended availability after a full quit still needs independent host management. A Linux server does not require a Linux desktop app.
+One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. The local runtime routes demo labels to a fake provider and live labels to each provider’s CLI. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. A paired device can connect while the Mac app runs. An optional per-user launch agent runs the same host across desktop quits. The desktop attaches through a private readiness file under the existing supervisor lock. A Linux server does not require a Linux desktop app.
 
 Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Desktop persists pending commands before transmission. Paired clients isolate pending commands in memory to avoid carrying them between hosts. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
 
@@ -57,9 +57,17 @@ A separate shared library binds one owner-chosen folder by identity. The client 
 
 ## Paired owner access
 
-Only the authenticated desktop starts a separate loopback listener through a foreground private Tailscale Serve process. The listener checks the expected HTTPS authority and browser origin. A one-use random invitation in the URL fragment is exchanged for a distinct bearer session. Session authority stays in host memory. Only the desktop manages invitations, starts provider sign-in and opens Mac dialogs. No second database or device sync protocol.
+Owner opt-in starts a separate loopback listener through a private Tailscale Serve process. Remembered devices enable restart at login. The listener checks the expected HTTPS authority and browser origin. A one-use random invitation in the URL fragment is exchanged for a distinct bearer session. Temporary sessions stay in memory. For remembered native devices the host persists token hashes and identifying metadata, with per-device revocation. Only the desktop manages invitations, starts provider sign-in and opens Mac dialogs. No second database or device sync protocol.
 
 Remote video links are separate from desktop links. Each read checks that the issuing session is still active. Revocation blocks subsequent requests. It cannot recall bytes already delivered or cancel accepted commands. Phone access is single-owner. Team roles and isolation between businesses remain out of scope.
+
+## Collaboration and approvals
+
+An owner can request one specialist consultation per live direct Claude or Codex chat turn. Both calls share cancellation. The host checks the selected profile version and constructs a separate prompt without the lead’s memory, history, project or tools. The owner can inspect the advice attached to the lead’s reply. Completed usage is combined once, with unknown components left unknown.
+
+Finishing writes a versioned outcome and a conversation boundary. The host checks the last message and project version and rejects context changes while work is active. A fresh start keeps the earlier transcript readable and limits prompt construction to later messages.
+
+Approvals are append-only by project and kind. Only current approved text and cut references go into new prompts. Cut revisions link to the earlier file and revision for usage totals. Sending sampled stills requires explicit selection each time and direct Codex. The host verifies the Library inputs before sampling and again before dispatch.
 
 ## Reviewed memory
 

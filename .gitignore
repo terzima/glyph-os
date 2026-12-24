@@ -17,3 +17,5 @@ private/
 data/
 artifacts/
 .expo/
+/ios/
+/android/

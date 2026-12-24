@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { contextMemory, libraryTools, models, livePrompt, providerFor } from '../contracts/index.ts'
-import type { Memory, Agent, Command, Message, Model, Receipt, Snapshot, Thread } from '../contracts/index.ts'
+import { canConsult, contextMemory, libraryTools, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
+import type { Approval, Memory, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
 export class CommandError extends Error {
@@ -14,10 +14,12 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql', '002.sql', '003.sql', '004.sql']
+const migrations = ['001.sql', '002.sql', '003.sql', '004.sql', '005.sql', '006.sql']
 const CONTEXT_MESSAGES = 20
+const MAX_DOCUMENT = 64 * 1024
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
+type WorkState = { version: number; archived: number; contextAfter: string | null; outcome: string | null; undo: number }
 type Run = Message & { phase: 'queued' | 'launching' | 'attached' | 'reconcile' | 'canceling' | 'done' }
 
 export class Store {
@@ -26,7 +28,7 @@ export class Store {
   now: () => number
 
   profiles?: Profiles
-  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action'>>()
+  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist'>>()
 
   constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles) {
     this.profiles = profiles
@@ -83,6 +85,36 @@ export class Store {
       .all(words.map(word => '"' + word + '"').join(' AND ')).map(row => String(row.id))
   }
 
+  private approvals(): Approval[] {
+    // Superseded text stays in the database without growing every snapshot.
+    return this.db.prepare(`SELECT threadId, kind, version, name, revision, approvedAt, artifact, sourceId,
+      CASE WHEN version = max(version) OVER (PARTITION BY threadId, kind) THEN text END AS text
+      FROM approvals ORDER BY threadId, kind, version`).all().map(({ artifact, sourceId, text, ...row }) => ({ ...row,
+        ...(artifact ? { artifact: JSON.parse(String(artifact)), sourceId } : {}),
+        ...(text === null ? {} : { text }),
+      })) as unknown as Approval[]
+  }
+
+  private projectWork() {
+    const work = new Map<string, ProjectWork>()
+    for (const row of this.db.prepare('SELECT * FROM project_states ORDER BY threadId, version').all()) {
+      const { threadId, version, action, archived, contextAfter, outcome, at } = row as unknown as WorkState &
+        { threadId: string; action: string; at: number }
+      const finished = work.get(threadId)?.finished ?? []
+      if (action === 'finish') finished.push({ version, outcome: outcome!, at })
+      work.set(threadId, { version, archived: archived === 1, ...(contextAfter ? { contextAfter } : {}),
+        ...(outcome ? { outcome } : {}), finished })
+    }
+    return work
+  }
+
+  private workState(threadId: string, version?: number): WorkState {
+    return this.db.prepare(`SELECT version, archived, contextAfter, outcome, undo FROM project_states
+      WHERE threadId = ? AND version = coalesce(?, version) ORDER BY version DESC LIMIT 1`)
+      .get(threadId, version ?? null) as WorkState | undefined ??
+      { version: 0, archived: 0, contextAfter: null, outcome: null, undo: 0 }
+  }
+
   snapshot(): Snapshot {
     const { revision } = this.db.prepare('SELECT revision FROM meta').get() as { revision: number }
     const agents = this.db.prepare('SELECT id, name, role, avatar, tools, toolVersion FROM agents ORDER BY seq').all()
@@ -90,16 +122,20 @@ export class Store {
         const seed = row as unknown as Agent
         return { ...(this.profiles?.read(seed) ?? seed), tools: JSON.parse(String(tools)) as string[], toolVersion: Number(toolVersion) }
       })
+    const work = this.projectWork()
     const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds FROM threads ORDER BY seq')
-      .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) =>
-        (sourceMessageId ? { ...thread, sourceMessageId, ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}) } : thread) as unknown as Thread)
+      .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) => ({ ...thread,
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+        ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}),
+        ...(work.has(String(thread.id)) ? { work: work.get(String(thread.id)) } : {}),
+      })) as unknown as Thread[]
     const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status, result, memoryRefs FROM messages ORDER BY seq')
       .all().map(({ result, memoryRefs, ...m }) => ({ ...m,
         ...(result ? { result: JSON.parse(String(result)) } : {}),
         ...(memoryRefs ? { memoryRefs: JSON.parse(String(memoryRefs)) } : {}),
       })) as unknown as Message[]
     const drafts = this.db.prepare('SELECT threadId, text FROM drafts').all() as { threadId: string; text: string }[]
-    return { revision, agents, threads, messages, memories: this.memory(), drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
+    return { revision, agents, threads, messages, memories: this.memory(), approvals: this.approvals(), drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
   }
 
   execute(input: unknown): Receipt {
@@ -202,7 +238,8 @@ export class Store {
       .get(run.threadId) as { name: string; role: string } | undefined
     const messages = this.db.prepare(`SELECT role, text FROM messages
       WHERE threadId = ? AND text <> '' AND seq < (SELECT seq FROM messages WHERE id = ?)
-      ORDER BY seq DESC LIMIT ?`).all(run.threadId, run.id, CONTEXT_MESSAGES) as unknown as RunInput['messages']
+        AND seq > coalesce((SELECT seq FROM messages WHERE id = ?), 0)
+      ORDER BY seq DESC LIMIT ?`).all(run.threadId, run.id, this.workState(run.threadId).contextAfter, CONTEXT_MESSAGES) as unknown as RunInput['messages']
     return { model: run.model, agent: agent ?? null, messages: messages.reverse() }
   }
 
@@ -242,6 +279,21 @@ export class Store {
       // Fence late delivery in the same transaction as the receipt lookup.
       case 'recover':
         return {}
+      case 'approve': {
+        const { threadId, kind, version, name } = command
+        if (this.thread(threadId).kind !== 'project') throw new CommandError(400, 'Start a project before approving a version.')
+        const source = command.kind === 'cut' ? this.madeCut(command) : undefined
+        const revision = command.kind === 'cut' ? command.revision : createHash('sha256').update(command.text).digest('hex')
+        const prior = this.db.prepare(`SELECT version, name, revision, artifact FROM approvals
+          WHERE threadId = ? AND kind = ? ORDER BY version DESC LIMIT 1`).get(threadId, kind)
+        // Two devices may approve the same version under different command IDs.
+        if (prior && prior.name === name && prior.revision === revision && prior.artifact === (source?.artifact ?? null)) return { threadId }
+        if (Number(prior?.version ?? 0) !== version) throw new CommandError(409, 'The approved version changed. Check it before replacing it.')
+        this.db.prepare(`INSERT INTO approvals (threadId, kind, version, name, revision, artifact, sourceId, text, approvedAt)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(threadId, kind, version + 1, name, revision,
+          source?.artifact ?? null, source?.id ?? null, command.kind === 'document' ? command.text : null, this.now())
+        return { threadId }
+      }
       case 'memory': {
         const {memoryId, version, kind, scope, target, text, status, sourceId} = command
         const id = memoryId ?? randomUUID()
@@ -264,11 +316,23 @@ export class Store {
       }
       case 'send': {
         const thread = this.thread(command.threadId)
+        if (this.workState(thread.id).archived) throw new CommandError(409, 'This project is archived. Reopen it before sending.')
+        let specialist: RunInput['specialist']
         let prompt
         let memory: Memory[] = []
         if (providerFor(command.model)) {
           const state = this.snapshot()
           const agent = state.agents.find(a => a.id === thread.agentId)
+          const consult = command.consult
+          if (consult) {
+            const peer = state.agents.find(a => a.id === consult.agentId)
+            if (!agent || !peer || peer.id === agent.id || peer.profile?.error ||
+                (peer.profile?.version ?? '') !== consult.version) {
+              throw new CommandError(409, 'Choose an available specialist again.')
+            }
+            specialist = { name: peer.name, model: consult.model,
+              prompt: livePrompt(consult.model, command.text, peer, undefined, [], 'fresh') }
+          }
           const selected = command.action
           if (selected && thread.agentId && !agent?.tools?.includes(selected.tool)) {
             throw new CommandError(403, 'This Library tool is off for this agent. Check Tools in the agent settings.')
@@ -283,7 +347,7 @@ export class Store {
           memory = contextMemory(state.memories, thread, command.fact)
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
-          prompt = livePrompt(command.model, command.text, agent, thread, state.messages, command.history, memory)
+          prompt = livePrompt(command.model, command.text, agent, state.threads.find(t => t.id === thread.id), state.messages, command.history, memory, state.approvals)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
@@ -295,7 +359,7 @@ export class Store {
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
-        if (prompt) this.prompts.set(messageId, { prompt, action: command.action })
+        if (prompt) this.prompts.set(messageId, { prompt, action: command.action, specialist })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
@@ -328,6 +392,35 @@ export class Store {
           this.db.prepare('UPDATE threads SET brief = ?, sourceIds = ? WHERE id = ?').run(command.brief, JSON.stringify(command.sourceIds), threadId)
           this.addMessage(threadId, 'user', command.brief, origin.model, 'completed')
         } else this.addMessage(threadId, source.role, source.text, source.model, source.status)
+        return { threadId }
+      }
+      case 'finish':
+      case 'project': {
+        const { threadId, throughId } = command
+        if (this.thread(threadId).kind !== 'project') throw new CommandError(400, 'Only projects can be finished or archived.')
+        const now = this.workState(threadId)
+        const action = command.type === 'finish' ? 'finish' : command.action
+        const next = { ...now, archived: action === 'finish' || action === 'archive' ? 1 : 0 }
+        if (action === 'restore') {
+          const { contextAfter, outcome, undo } = this.workState(threadId, now.undo)
+          Object.assign(next, { contextAfter, outcome, undo })
+        }
+        if ((action === 'finish' || action === 'fresh') && now.contextAfter !== throughId) {
+          Object.assign(next, { contextAfter: throughId, undo: now.version })
+        }
+        if (command.type === 'finish') next.outcome = command.outcome
+        // Two devices may take the same step under different command IDs.
+        if (next.archived === now.archived && next.contextAfter === now.contextAfter && next.outcome === now.outcome) return { threadId }
+        if (now.version !== command.version) throw new CommandError(409, 'This project changed on another device. Check it before continuing.')
+        if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id = r.messageId
+            WHERE m.threadId = ? AND r.phase <> 'done'`).get(threadId)) {
+          throw new CommandError(409, 'Wait for the current response or stop it first.')
+        }
+        const last = this.db.prepare('SELECT id FROM messages WHERE threadId = ? ORDER BY seq DESC LIMIT 1').get(threadId)
+        if (last?.id !== throughId) throw new CommandError(409, 'New messages arrived. Check them before continuing.')
+        this.db.prepare(`INSERT INTO project_states (threadId, version, action, archived, contextAfter, outcome, undo, at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(threadId, now.version + 1, action, next.archived, next.contextAfter, next.outcome, next.undo, this.now())
         return { threadId }
       }
       case 'cancel': {
@@ -389,6 +482,18 @@ export class Store {
         }
         return {}
     }
+  }
+
+  private madeCut(cut: { threadId: string; library: string; name: string; revision: string }) {
+    const rows = this.db.prepare(`SELECT id, result FROM messages
+      WHERE threadId = ? AND role = 'assistant' AND status = 'completed' AND result IS NOT NULL ORDER BY seq`).all(cut.threadId)
+    for (const row of rows) {
+      const { artifact } = JSON.parse(String(row.result)) as NonNullable<Message['result']>
+      if (artifact?.edits && artifact.library === cut.library && artifact.name === cut.name && artifact.revision === cut.revision) {
+        return { id: String(row.id), artifact: JSON.stringify(artifact) }
+      }
+    }
+    throw new CommandError(409, 'Choose a draft made in this project.')
   }
 
   private thread(id: string) {
@@ -460,6 +565,16 @@ function parse(input: unknown): Command {
   switch (type) {
     case 'recover':
       return { id: id('id'), type }
+    case 'approve': {
+      const { kind, version } = fields
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) throw new CommandError(400, 'Invalid approval')
+      const target = { id: id('id'), type, threadId: id('threadId'), version, name: filled('name', 200) }
+      if (kind === 'cut') return { ...target, kind, library: id('library'), revision: id('revision') }
+      if (kind !== 'document') throw new CommandError(400, 'Invalid approval')
+      const text = filled('text', MAX_DOCUMENT)
+      if (Buffer.byteLength(text) > MAX_DOCUMENT) throw new CommandError(400, 'Text files can be up to 64 KB.')
+      return { ...target, kind, text }
+    }
     case 'memory': {
       const version = fields.version
       const memoryId = fields.memoryId === undefined ? undefined : id('memoryId')
@@ -480,14 +595,20 @@ function parse(input: unknown): Command {
       if (fields.history !== undefined && fields.history !== 'all' && fields.history !== 'provider' && fields.history !== 'fresh') {
         throw new CommandError(400, 'Invalid history selection')
       }
+      const consult = fields.consult as Extract<Command, {type:'send'}>['consult']
+      if (consult !== undefined && (!consult || typeof consult.agentId !== 'string' || typeof consult.version !== 'string' ||
+          typeof consult.model !== 'string' || !canConsult(consult.model) || !canConsult(model()) || fields.action !== undefined)) {
+        throw new CommandError(400, 'Consultations require direct Claude or Codex chat without Library tools.')
+      }
       const action = fields.action as RunInput['action']
       if (action !== undefined && (!action || !providerFor(model()) ||
+        (action.visuals !== undefined && (action.visuals !== true || action.tool !== 'cut' || viaPaseo(model()) || providerFor(model()) !== 'codex')) ||
         typeof action.tool !== 'string' || typeof action.library !== 'string' ||
         !Array.isArray(action.files) || !action.files.length || action.files.length > 16 ||
         action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
         throw new CommandError(400, 'Choose a live model and select files again.')
       }
-      return { id: id('id'), type, action, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
+      return { id: id('id'), type, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
     case 'setTool':
@@ -513,6 +634,17 @@ function parse(input: unknown): Command {
           brief: filled('brief',16000), sourceIds: ids }
       }
       return { id: id('id'), type, sourceMessageId: id('sourceMessageId'), title: filled('title', 200).trim() }
+    case 'finish':
+    case 'project': {
+      const { version, action } = fields
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) throw new CommandError(400, 'Invalid project version')
+      const target = { id: id('id'), threadId: id('threadId'), version, throughId: id('throughId') }
+      if (type === 'finish') return { ...target, type, outcome: filled('outcome', MAX_OUTCOME).trim() }
+      if (action !== 'archive' && action !== 'unarchive' && action !== 'fresh' && action !== 'restore') {
+        throw new CommandError(400, 'Invalid project action')
+      }
+      return { ...target, type, action }
+    }
     case 'cancel':
       return { id: id('id'), type, messageId: id('messageId') }
     case 'draft':

@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pressable, View } from 'react-native'
 import type { LibraryInfo, ProjectFile, ToolRequest } from '../contracts'
-import type { GlyphClient } from './connection'
+import { Interrupted, type GlyphClient } from './connection'
+import { nameIssue } from './DocumentEditor'
 import { host } from './platform'
 import { DropZone } from './DropZone'
+import { pickFile, pickVideo, type PickedFile, type PickFile } from './pickFile'
+import { libraryIssue, progressOf, sendFile } from './pickFileUpload'
 import { Button, Sheet, Txt, useColors } from './ui'
 
 type Props = {
@@ -31,6 +34,11 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  /** Set while a phone file is on its way. */
+  const [upload, setUpload] = useState<AbortController>()
+  /** An interrupted phone file, kept so it can be sent again without choosing it again. */
+  const [unsent, setUnsent] = useState<PickedFile>()
+  const held = useRef<{ picked?: PickedFile; upload?: AbortController }>({})
 
   const run = async (label: string, fallback: string, work: () => Promise<void>) => {
     setBusy(label)
@@ -66,12 +74,68 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
     const problems = folders.map((name) => `${name} is a folder. Add the files inside it.`)
     for (const [index, file] of files.entries()) {
       setBusy(`Adding ${file.name} (${index + 1} of ${files.length})…`)
-      try { await client.importFile(info.id, file) }
+      try { await client.importFile(info.id, file.name, file) }
       catch (failure) { problems.push(`${file.name}: ${reason(failure, 'could not confirm it was added.')}`) }
     }
     await load().catch(() => problems.push('Could not refresh the list. Try refreshing.'))
     setError(problems.join('\n'))
   })
+
+  const release = () => {
+    held.current.picked?.release?.()
+    held.current.picked = undefined
+    setUnsent(undefined)
+  }
+  useEffect(() => () => { held.current.upload?.abort(); held.current.picked?.release?.() }, [])
+  const close = () => upload ? setError('A file is still being sent. Cancel the upload before closing.') : onClose()
+
+  const send = (picked: PickedFile) => info && run(`Checking ${picked.name}…`, 'Could not add that file.', async () => {
+    const { name, body } = picked
+    if (!('send' in body)) return
+    const abort = new AbortController()
+    held.current.upload = abort
+    setUpload(abort)
+    try {
+      const saved = await sendFile({
+        name, file: body,
+        transfer: { signal: abort.signal, onProgress: (sent, total) => setBusy(progressOf(name, sent, total)) },
+        put: (transfer) => client.importFile(info.id, name, body, transfer),
+        list: async () => {
+          const next = await client.library()
+          if (next.id !== info.id) return null
+          setInfo(next)
+          return next.files
+        },
+      })
+      release()
+      setError('')
+      setNotice(`Added ${saved.name}.`)
+      await load().catch(() => {})
+    } catch (failure) {
+      if (failure instanceof Interrupted) setUnsent(picked)
+      else release()
+      throw failure
+    } finally {
+      held.current.upload = undefined
+      setUpload(undefined)
+    }
+  })
+  const pick = async (from: PickFile) => {
+    let picked: PickedFile | null = null
+    await run('Preparing the file…', 'Could not open that file.', async () => {
+      picked = await from('')
+      if (!picked) return
+      release()
+      held.current.picked = picked
+      const { name, body } = picked
+      const problem = libraryIssue(name, body.size) || nameIssue(name, name.slice(name.lastIndexOf('.')))
+      if (!problem) return
+      release()
+      picked = null
+      throw new Error(problem)
+    })
+    if (picked) await send(picked)
+  }
 
   const tools = info?.tools.filter(t => !allowed || allowed.includes(t.id)) ?? []
   const tool = tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
@@ -90,7 +154,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
 
   return (
-    <Sheet title="Library" testID="library-sheet" narrow={narrow} tall onClose={onClose}
+    <Sheet title="Library" testID="library-sheet" narrow={narrow} tall onClose={close}
       footer={info?.available ? <View style={{ paddingHorizontal: 22, paddingVertical: 14, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
         {tool ? <View testID="library-disclosure" style={{ gap: 2 }}>
           <Txt size={12.5} weight="600" tone="muted">With your next message</Txt>
@@ -125,7 +189,19 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
           })}
         </View> : <Txt testID="library-no-tools" tone="muted">{allowed?.length === 0 ? 'Enable Library tools in this agent’s Tools tab.' : 'No tools are available for these files.'}</Txt>}
 
-        <DropZone disabled={!ready} onFiles={(files, folders) => void add(files, folders)} />
+        {pickFile && pickVideo ? <View testID="library-pick" style={{ gap: 8 }}>
+          <View style={row}>
+            {upload ? <Button kind="soft" label="Cancel upload" testID="library-cancel" disabled={upload.signal.aborted} onPress={() => { upload.abort(); setBusy('Cancelling…') }} />
+              : unsent ? <>
+                <Button kind="soft" label={`Try ${unsent.name} again`} testID="library-retry" disabled={!ready} onPress={() => void send(unsent)} />
+                <Button label="Discard" tone="muted" testID="library-discard" disabled={!ready} onPress={() => { release(); setError('') }} />
+              </> : <>
+                <Button kind="soft" label="Add from Files" icon="plus" testID="library-add" disabled={!ready} onPress={() => { if (pickFile) void pick(pickFile) }} />
+                <Button kind="soft" label="Video from Photos" testID="library-add-video" disabled={!ready} onPress={() => { if (pickVideo) void pick(pickVideo) }} />
+              </>}
+          </View>
+          <Txt size={13} tone="muted">One file at a time. Keep Glyph open until it finishes.</Txt>
+        </View> : <DropZone disabled={!ready} onFiles={(files, folders) => void add(files, folders)} />}
 
         {info.files.length ? <View role="group" aria-label="Files" testID="library-files" style={{ gap: 2 }}>
           {info.files.map((file) => {

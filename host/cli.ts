@@ -1,7 +1,7 @@
 import { validModelId } from '../contracts/index.ts'
 import { spawn } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -86,12 +86,15 @@ function environment() {
   return env
 }
 
-async function run(file: string, args: string[], timeout: number, caller?: AbortSignal, input = '', extra: NodeJS.ProcessEnv = {}) {
+const imageName = (index: number) => `image-${index + 1}.jpg`
+
+async function run(file: string, args: string[], timeout: number, caller?: AbortSignal, input = '', extra: NodeJS.ProcessEnv = {}, images: Buffer[] = []) {
   const expired = AbortSignal.timeout(timeout)
   const signal = caller ? AbortSignal.any([caller, expired]) : expired
   signal.throwIfAborted()
   const cwd = await mkdtemp(join(tmpdir(), 'glyph-cli-'))
   try {
+    for (const [index, image] of images.entries()) await writeFile(join(cwd, imageName(index)), image, { mode: 0o600, flag: 'wx', signal })
     return await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       // Its own process group, so stopping also reaches helpers the CLI started.
       const child = spawn(file, args, { cwd, env: { ...environment(), ...extra }, detached: true })
@@ -179,7 +182,8 @@ export async function checkAccount(provider: CliProvider): Promise<AccountState>
   return account(provider, executable(provider))
 }
 
-export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string): Promise<ChatResult> {
+export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string, images: Buffer[] = []): Promise<ChatResult> {
+  if (images.length && provider !== 'codex') throw new Error('Only Codex accepts images')
   if (modelId !== undefined && !validModelId(modelId)) throw new Error('Invalid model identifier')
   signal.throwIfAborted()
   const file = executable(provider)
@@ -206,7 +210,10 @@ export async function runChat(provider: CliProvider, prompt: string, signal: Abo
       outputTokens: count(usage?.output_tokens),
     })
   }
-  const { code, stdout } = await run(file, args, CHAT_MS, signal, prompt, provider === 'claude' && modelId ? claudePinned : {})
+  // `--image` takes several values. One `=` each keeps it from taking the `-` that reads the prompt from stdin.
+  const attached = images.map((_, index) => `--image=${imageName(index)}`)
+  const { code, stdout } = await run(file, attached.length ? [args[0], ...attached, ...args.slice(1)] : args,
+    CHAT_MS, signal, prompt, provider === 'claude' && modelId ? claudePinned : {}, images)
   return provider === 'codex' ? codexResult(code, stdout) : claudeResult(code, stdout)
 }
 

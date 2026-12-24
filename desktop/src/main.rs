@@ -18,7 +18,13 @@ struct Host(Mutex<Option<Child>>);
 
 fn main() {
     let mut args = env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == host::SUPERVISE) {
+    let mode = args.next();
+    if mode.as_ref().is_some_and(|arg| arg == host::AGENT) {
+        let error = args.next().map_or("Missing data directory.".into(), |data| host::agent(&PathBuf::from(data)));
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+    if mode.is_some_and(|arg| arg == host::SUPERVISE) {
         if let Some(data) = args.next() {
             host::supervise(&PathBuf::from(data));
         }

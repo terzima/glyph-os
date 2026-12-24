@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { Platform } from 'react-native'
 import type { Host } from './connection'
 
 /** Pair codes and access tokens are both 32 random bytes in base64url. */
@@ -16,6 +17,10 @@ export function parsePairLink(text: string): PairLink | null {
   return match && isSecret(match[2]) ? { origin: match[1]!.toLowerCase(), code: match[2] } : null
 }
 
+/** Shown in the owner's device list. Browsers send no name, so the host never remembers them. */
+const deviceName = () => Platform.OS === 'ios' ? (Platform.isPad ? 'iPad' : 'iPhone')
+  : Platform.OS === 'android' ? (Platform.constants.Model || 'Android device').slice(0, 40) : undefined
+
 /** The host refused the code, so trying it again cannot work. */
 class Refused extends Error {}
 
@@ -25,7 +30,7 @@ async function exchange({ origin, code }: PairLink): Promise<Host> {
   try {
     const response = await fetch(origin + '/api/pair', {
       method: 'POST',
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, device: deviceName() }),
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
       credentials: 'omit',

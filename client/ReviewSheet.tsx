@@ -1,10 +1,38 @@
 import { useRef, useState } from 'react'
 import { TextInput, View } from 'react-native'
+import type { Approval, Message, Artifact } from '../contracts'
 import { growingInput, host } from './platform'
 import { ReviewPlayer, type ReviewPlayerHandle } from './ReviewPlayer'
 import { Button, Sheet, Txt, useColors } from './ui'
 
+export function cutUsage(messages: Message[], artifact: Artifact) {
+  let target: Artifact['previous'] = artifact.revision ? {name: artifact.name, revision: artifact.revision} : undefined
+  let cuts = 0, measured = 0, priced = 0, tokens = 0, cost = 0
+  for (let i = messages.length - 1; target && i >= 0; i--) {
+    const result = messages[i].result
+    const cut = result?.artifact
+    if (!cut || !result || cut.library !== artifact.library || cut.name !== target.name || cut.revision !== target.revision) continue
+    cuts++
+    if (result.inputTokens != null && result.outputTokens != null) {
+      measured++
+      tokens += result.inputTokens + result.outputTokens
+    }
+    if (result.apiUsd != null) {
+      priced++
+      cost += result.apiUsd
+    }
+    target = cut.previous
+  }
+  if (!cuts) return
+  return [
+    cuts === 1 ? 'This cut' : cuts + ' linked cuts',
+    measured === cuts ? tokens.toLocaleString() + ' tokens' : 'Tokens incomplete',
+    priced === cuts ? '~$' + cost.toFixed(4) + ' API equivalent' : 'Cost unknown',
+  ].join(' · ')
+}
+
 export type ReviewSheetProps = {
+  usage?: string
   narrow: boolean
   /** The draft's file name. It heads the inserted notes. */
   name: string
@@ -15,6 +43,8 @@ export type ReviewSheetProps = {
   onInsert(text: string): void
   onRevise?(text: string): void
   onReveal(): void
+  /** Set only for a draft made in this project. */
+  approval?: { revision: string; current?: Approval; onApprove(): Promise<unknown> }
 }
 
 type Note = { at: number; text: string }
@@ -26,7 +56,7 @@ function timestamp(seconds: number) {
   return `${Math.floor(total / 6000)}:${pad(Math.floor(total / 100) % 60)}.${pad(total % 100)}`
 }
 
-export function ReviewSheet({ narrow, name, url, onClose, onInsert, onRevise, onReveal }: ReviewSheetProps) {
+export function ReviewSheet({ usage, narrow, name, url, onClose, onInsert, onRevise, onReveal, approval }: ReviewSheetProps) {
   const colors = useColors()
   const player = useRef<ReviewPlayerHandle>(null)
   const [media, setMedia] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -34,6 +64,8 @@ export function ReviewSheet({ narrow, name, url, onClose, onInsert, onRevise, on
   const [draft, setDraft] = useState<Note | null>(null)
   const [focused, setFocused] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const [approving, setApproving] = useState(false)
+  const [approvalError, setApprovalError] = useState('')
 
   const written = draft?.text.trim() ? { ...draft, text: draft.text.trim() } : null
   // A note still being written counts, so neither inserting nor closing can lose it.
@@ -57,6 +89,16 @@ export function ReviewSheet({ narrow, name, url, onClose, onInsert, onRevise, on
     apply(`Review notes for ${name}\n\n${lines.join('\n')}`)
   }
 
+  const current = approval?.current
+  const approved = Boolean(current && current.name === name && current.revision === approval?.revision)
+  const approve = async () => {
+    setApproving(true)
+    setApprovalError('')
+    try { await approval!.onApprove() }
+    catch (failure) { setApprovalError(failure instanceof Error ? failure.message : 'Could not approve this cut.') }
+    finally { setApproving(false) }
+  }
+
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
 
   return (
@@ -72,7 +114,8 @@ export function ReviewSheet({ narrow, name, url, onClose, onInsert, onRevise, on
           {onRevise ? <Button kind="primary" label="Prepare revision" testID="review-revise" disabled={!all.length} onPress={() => insert(onRevise)} /> : null}
         </>}
       </View>}>
-      <Txt size={13} tone="muted" numberOfLines={1} testID="review-name">{name}</Txt>
+      {usage && <Txt testID="cut-usage" size={12} tone="muted">{usage}</Txt>}
+      <Txt size={13} tone="muted" numberOfLines={1} testID="review-name" >{name}</Txt>
       {onRevise ? <Txt size={12} tone="muted">Prepare revision attaches the original clips’ timing, transcripts and edit list for your next message. Send when ready.</Txt> : null}
       <ReviewPlayer ref={player} name={name} url={url} hidden={media === 'failed'} onMedia={setMedia} />
       {media === 'failed' ? <View role="alert" testID="review-failed" style={{ gap: 4, padding: 16, borderRadius: 14, backgroundColor: colors.soft }}>
@@ -85,6 +128,18 @@ export function ReviewSheet({ narrow, name, url, onClose, onInsert, onRevise, on
           : draft ? null : <Button kind="soft" icon="plus" label="Comment here" testID="review-comment" disabled={media !== 'ready'} onPress={comment} />}
         {host ? <Button label="Show in Finder" tone="muted" testID="review-reveal" onPress={onReveal} /> : null}
       </View>
+
+      {approval ? <View style={{ gap: 4 }}>
+        <View style={row}>
+          <Txt role="status" testID="review-approval" size={13} tone="muted" style={{ flex: 1, minWidth: 160 }}>
+            {approved ? `Approved as cut v${current!.version}.` : current ? `Approved cut: ${current.name} (v${current.version}). Approving this one replaces it and keeps the record.` : 'No approved cut yet.'}
+            {!approved && all.length ? ' Clear your notes to approve this cut.' : ''}
+          </Txt>
+          {approved ? null : <Button kind="soft" label={approving ? 'Approving…' : 'Approve this cut'} testID="review-approve"
+            disabled={approving || media !== 'ready' || Boolean(draft) || all.length > 0} onPress={() => void approve()} />}
+        </View>
+        {approvalError ? <Txt role="alert" testID="review-approval-error" size={13} tone="accent">{approvalError}</Txt> : null}
+      </View> : null}
 
       {draft ? <View testID="review-editor" style={{ gap: 8 }}>
         <Txt size={13} weight="600" tone="accent" testID="review-time">Note at {timestamp(draft.at)}</Txt>

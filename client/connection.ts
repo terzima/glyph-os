@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Consultation, Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -39,6 +39,16 @@ const OUTBOX = 'glyph.outbox.'
 const DRAFT = 'glyph.draft.'
 const REQUEST_TIMEOUT = 10_000
 
+/** A file on this device. Sending streams it from disk. */
+export type DeviceFile = {
+  size: number
+  /** Rejects with Interrupted when no answer arrived. */
+  send(url: string, headers: Record<string, string>, transfer: Transfer): Promise<{ status: number; body: string }>
+}
+export type Transfer = { signal?: AbortSignal; onProgress?(sent: number, total: number): void }
+
+/** An upload ended without a definite answer, so the host may or may not have the file. */
+export class Interrupted extends Error {}
 class Rejected extends Error {}
 class Unauthorized extends Error {}
 
@@ -147,12 +157,12 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest, fact?: MemoryRef) {
+  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest, fact?: MemoryRef, consult?: Consultation) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact }, { seen })
+    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact, consult }, { seen })
     this.releaseDraft(threadId)
   }
 
@@ -367,9 +377,8 @@ export class GlyphClient {
     await this.request('/api/library/reveal?' + new URLSearchParams({ id, name: name ?? '' }), { method: 'POST' })
   }
 
-  importFile(id: string, file: File) {
-    return this.request('/api/library/import?' + new URLSearchParams({ id, name: file.name }),
-      { method: 'POST', body: file }) as Promise<ProjectFile>
+  importFile(id: string, name: string, body: Blob | DeviceFile, transfer?: Transfer) {
+    return this.upload('/api/library/import?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name), body, transfer)
   }
 
   catalog() {
@@ -381,9 +390,21 @@ export class GlyphClient {
       Promise<{ files: ProjectFile[]; probe: boolean; folder: string }>
   }
 
-  putFile(project: string, name: string, body: Blob) {
-    return this.request('/api/import?project=' + encodeURIComponent(project) + '&name=' + encodeURIComponent(name),
-      { method: 'POST', body }) as Promise<ProjectFile>
+  putFile(project: string, name: string, body: Blob | DeviceFile, transfer?: Transfer) {
+    return this.upload('/api/import?project=' + encodeURIComponent(project) + '&name=' + encodeURIComponent(name), body, transfer)
+  }
+
+  /** Device files have no total time limit, because a phone link can be slow. The system ends a stalled one. */
+  private async upload(path: string, body: Blob | DeviceFile, transfer: Transfer = {}): Promise<ProjectFile> {
+    if (!('send' in body)) return await this.request(path, { method: 'POST', body }) as ProjectFile
+    const { status, body: text } = await body.send(this.host.baseUrl + path,
+      { Authorization: `Bearer ${this.host.token}`, 'Content-Type': 'application/octet-stream' }, transfer)
+    let reply: (Partial<ProjectFile> & { error?: string }) | null = null
+    try { reply = JSON.parse(text) } catch { /* A proxy can answer without JSON. */ }
+    if (status === 401) throw new Unauthorized('Access expired')
+    if (status >= 400 && status < 500 && ![408, 425, 429].includes(status)) throw new Rejected(reply?.error ?? 'Glyph could not do that.')
+    if (status !== 200 || !reply?.name) throw new Interrupted(reply?.error)
+    return reply as ProjectFile
   }
 
   inspectFile(project: string, name: string) {
@@ -412,17 +433,34 @@ export class GlyphClient {
     return result.path
   }
 
-  phones(method: 'GET' | 'POST' | 'DELETE') {
-    return this.request('/api/phones', { method }) as Promise<{ enabled: boolean; paired: number; link?: string; expires?: number }>
+  /** POST pairs, or turns access back on with `resume`. DELETE revokes one `id`, or everything without a body. */
+  phones(method: 'GET' | 'POST' | 'DELETE', body?: { remember: true } | { resume: true } | { id: string }) {
+    return this.request('/api/phones', { method, body: body && JSON.stringify(body) }) as Promise<{
+      enabled: boolean; paired: number; unreadable: boolean; link?: string; expires?: number; remember?: boolean
+      devices: { id: string; name: string; paired: number; seen?: number; remembered: boolean; blocked: boolean }[]
+    }>
   }
 
   disconnect() {
     return this.request('/api/disconnect', { method: 'POST' })
   }
 
-  private async request(path: string, init: { method?: string; body?: string | Blob } = {}): Promise<unknown> {
+  async speechAvailable() {
+    const status = await this.request('/api/speech') as {available:boolean}
+    return status.available
+  }
+
+  async dictate(body: Blob, signal: AbortSignal) {
+    const result = await this.request('/api/dictate', {method:'POST',body}, signal) as {text:string}
+    return result.text
+  }
+
+  private async request(path: string, init: { method?: string; body?: string | Blob } = {}, signal?: AbortSignal): Promise<unknown> {
     const abort = new AbortController()
-    const timeout = path === '/api/phones' ? 35000 : path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
+    const cancel = () => abort.abort()
+    if (signal?.aborted) cancel()
+    signal?.addEventListener('abort', cancel, {once:true})
+    const timeout = path === '/api/dictate' ? 660000 : path === '/api/phones' ? 35000 : path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
       : path.startsWith('/api/inspect?') || path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT
     const timer = setTimeout(() => abort.abort(), timeout)
     try {
@@ -439,6 +477,7 @@ export class GlyphClient {
       if (!response.ok || body === null) throw new Error('No definite answer from the host')
       return body
     } finally {
+      signal?.removeEventListener('abort', cancel)
       clearTimeout(timer)
     }
   }

@@ -1,6 +1,8 @@
+import { dictate } from './dictation.ts'
+import { speechAvailable, SpeechError } from './transcribe.ts'
 import { exportMemory } from './memory-export.ts'
 import type { Memory } from '../contracts/index.ts'
-import { Phones } from './phones.ts'
+import { Phones, PhoneError } from './phones.ts'
 import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
 import { paseoReady } from './paseo.ts'
@@ -12,7 +14,7 @@ import { accounts, catalog, startLogin } from './accounts.ts'
 import { personal } from './runtime.ts'
 import { providers, type ProviderId } from '../contracts/index.ts'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { renameSync, rmSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -26,6 +28,8 @@ if (process.argv.length !== 4 || !isAbsolute(dataDirectory) || !isAbsolute(webDi
   console.error('usage: node host/main.ts <absolute-data-directory> <absolute-web-dist>')
   process.exit(2)
 }
+const readyFile = process.env.GLYPH_READY_FILE
+if (readyFile !== undefined && !isAbsolute(readyFile)) process.exit(2)
 process.umask(0o077)
 mkdirSync(dataDirectory, { recursive: true })
 const webRoot = realpathSync(webDist)
@@ -34,7 +38,7 @@ const projectsRoot = personal(dataDirectory) ? join(homedir(), 'Glyph OS', 'Proj
 const library = new Library(dataDirectory, personal(dataDirectory))
 const playback = new Playback(library)
 const remotePlayback = new Playback(library)
-const phones = new Phones()
+const phones = new Phones(dataDirectory)
 const phoneHandler = (request: IncomingMessage, response: ServerResponse) => handle(request, response, true)
 const files = new ProjectFiles(projectsRoot)
 const MAX_BODY = 1024 * 1024
@@ -109,9 +113,9 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
       body += chunk
       if (body.length > 256) return json(response, 413, {})
     }
-    let code: unknown
-    try { code = JSON.parse(body)?.code } catch { return json(response, 400, {}) }
-    const token = phones.exchange(code)
+    let pair
+    try { pair = JSON.parse(body) } catch { return json(response, 400, {}) }
+    const token = phones.exchange(pair?.code, request.headers.origin === undefined ? pair?.device : undefined)
     return token ? json(response, 200, { token }) : json(response, 401, { error: 'Invalid or expired link' })
   }
   if (remote ? !phones.authorized(auth) : !timingSafeEqual(digest(auth), expected)) {
@@ -125,15 +129,20 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     return json(response, 403, { error: 'Do this on the Mac.' })
   }
   if (!remote && path === '/api/phones') {
-    if (request.method === 'DELETE') phones.stop()
-    else if (request.method === 'POST') {
-      try { return json(response, 200, await phones.invite(startServe, phoneHandler)) }
-      catch { return json(response, 503, { error: 'Could not start private access. Check Tailscale, HTTPS and port 9443 on the Mac.' }) }
-    } else if (request.method !== 'GET') return json(response, 405, {})
-    return json(response, 200, phones.status())
+    let text = ''
+    for await (const chunk of request) {
+      text += chunk
+      if (text.length > 1024) return json(response, 413, {})
+    }
+    try { return json(response, 200, await phones.manage(request.method, text, startServe, phoneHandler)) }
+    catch (error) {
+      if (error instanceof PhoneError) throw error
+      return json(response, 503, { error: 'Could not start private access. Check Tailscale, HTTPS and port 9443 on the Mac.' })
+    }
   }
+  if (remote) phones.track(auth, response)
   const method = {
-    '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/speech': 'GET', '/api/dictate': 'POST', '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
     '/api/memory/history': 'GET', '/api/memory/search': 'GET', '/api/memory/export': 'POST',
     '/api/paseo': 'GET', '/api/library/play': 'POST',
     '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
@@ -143,6 +152,19 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   if (request.method !== method) {
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
+  }
+  if (path === '/api/speech') return json(response, 200, {available:speechAvailable()})
+  if (path === '/api/dictate') {
+    const controller = new AbortController()
+    response.once('close', () => controller.abort())
+    try {
+      const text = await dictate(request, controller.signal)
+      return json(response, 200, {text})
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof SpeechError) return json(response, error.status, {error:error.message})
+      throw error
+    }
   }
   if (path === '/api/memory/history') {
     const memoryId = new URL(request.url!, origin).searchParams.get('id')
@@ -292,6 +314,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, remote
     if (path.startsWith('/api/')) await api(request, response, path, remote)
     else await asset(request, response, path)
   } catch (error) {
+    if (error instanceof PhoneError) return json(response, error.status, { error: error.message })
     if (request.destroyed && !request.complete) return
     console.error(error)
     if (!response.headersSent) json(response, 500, { error: 'The host could not complete this request' })
@@ -318,7 +341,20 @@ server.on('listening', () => {
   const { port } = server.address() as AddressInfo
   if (!savedPort) writeFileSync(portPath, String(port))
   origin = `http://127.0.0.1:${port}`
-  console.log(`${origin}/#token=${token}`)
+  const address = `${origin}/#token=${token}`
+  if (readyFile) {
+    const temp = readyFile + '.' + randomBytes(12).toString('hex')
+    try {
+      writeFileSync(temp, address + '\n', { flag: 'wx', mode: 0o600 })
+      renameSync(temp, readyFile)
+    } catch {
+      rmSync(temp, { force: true })
+      console.error('Could not publish the local host address.')
+      process.exit(1)
+    }
+  }
+  console.log(address)
+  void phones.resume(startServe, phoneHandler).catch(() => console.error('Private access unavailable. Check Phone access on the Mac.'))
 })
 
 function stop() {

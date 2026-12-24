@@ -1,21 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, TextInput, View } from 'react-native'
 import type { Message, ProjectFile } from '../contracts'
-import { titleFrom, type GlyphClient } from './connection'
+import { Interrupted, titleFrom, type GlyphClient } from './connection'
 import { DocumentEditor, editable, freeStem, MAX_TEXT, nameIssue, nameOf, same, taken, type Revision } from './DocumentEditor'
-import { pickFile } from './pickFile'
+import { pickFile, pickVideo, type PickedFile, type PickFile } from './pickFile'
+import { MEDIA, progressOf, sendFile, sizeOf, TEXT } from './pickFileUpload'
 import { Button, Sheet, Txt, useColors } from './ui'
 
 const MAX_FILE = 512 * 1024 * 1024
 const PAGE = 12
 const FILTER_FROM = 6
-// Every entry must also be accepted by host/files.ts.
-const TEXT = ['.md', '.txt', '.csv', '.tsv', '.json', '.srt', '.vtt']
-const MEDIA = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.mp3', '.m4a', '.wav', '.aac', '.flac', '.ogg', '.opus', '.aif', '.aiff']
 
 type Listing = { files: ProjectFile[]; probe: boolean; folder: string }
-type Pending = { stem: string; ext: string; body: Blob }
+type Pending = { stem: string; ext: string; body: PickedFile['body'] }
 type Props = {
+  approved?: import('../contracts').Approval
+  onApprove?(revision: Revision): Promise<unknown>
   narrow: boolean
   onClose(): void
   client: GlyphClient
@@ -25,9 +25,6 @@ type Props = {
   onInsert(text: string): void
 }
 
-const sizeOf = (bytes: number) => bytes < 1024 ? `${bytes} B`
-  : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB`
-    : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`
 // Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
 const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.name === 'Error' && failure.message ? failure.message : fallback
 
@@ -36,7 +33,7 @@ const insertion = ({ name, kind }: ProjectFile, text: string) => kind === 'text'
   ? `File: ${name}\n\n${text}`
   : `Technical details of ${name}, read by FFprobe. The recording itself is not included and has not been watched or heard.\n\n${text}`
 
-export function FilesSheet({ narrow, onClose, client, project, messages, onInsert }: Props) {
+export function FilesSheet({ approved, onApprove, narrow, onClose, client, project, messages, onInsert }: Props) {
   const colors = useColors()
   const [listing, setListing] = useState<Listing>()
   const [busy, setBusy] = useState('')
@@ -48,6 +45,9 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
   const [pending, setPending] = useState<Pending>()
   const [editing, setEditing] = useState<{ source?: Revision }>()
   const [filter, setFilter] = useState('')
+  /** Set while a phone file is on its way. */
+  const [upload, setUpload] = useState<AbortController>()
+  const held = useRef<{ picked?: PickedFile; upload?: AbortController }>({})
 
   const files = listing?.files ?? []
   const filterable = files.length >= FILTER_FROM
@@ -65,10 +65,16 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
   }
   const load = () => run('Loading files…', 'Could not load the files. Try refreshing.', async () => setListing(await client.projectFiles(project)))
   useEffect(() => { void load() }, [client, project])
+  const release = () => {
+    held.current.picked?.release?.()
+    held.current.picked = undefined
+  }
+  useEffect(() => () => { held.current.upload?.abort(); release() }, [])
+  const close = () => upload ? setError('A file is still being sent. Cancel the upload before closing.') : onClose()
 
   const back = () => {
     setError('')
-    if (pending) setPending(undefined)
+    if (pending) { release(); setPending(undefined) }
     else if (preview) setPreview(undefined)
     else setChoosing(false)
   }
@@ -78,20 +84,38 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
     setPreview({ file, text })
   })
 
-  const put = async (name: string, body: Blob) => {
+  const list = async () => {
+    const next = await client.projectFiles(project)
+    setListing(next)
+    return next.files
+  }
+  const put = async (name: string, body: PickedFile['body']) => {
+    const abort = new AbortController()
     try {
-      const saved = await client.putFile(project, name, body)
+      if ('send' in body) {
+        held.current.upload = abort
+        setUpload(abort)
+      }
+      const saved = 'send' in body ? await sendFile({
+        name, file: body, list, put: (transfer) => client.putFile(project, name, body, transfer),
+        transfer: { signal: abort.signal, onProgress: (sent, total) => setBusy(progressOf(name, sent, total)) },
+      }) : await client.putFile(project, name, body)
       setListing((old) => old && { ...old, files: [...old.files.filter((file) => !same(file.name, saved.name)), saved] })
       setFilter('')
       return saved
     } catch (failure) {
       // The file may have landed, or someone else may hold the name. Show the current list either way.
-      await client.projectFiles(project).then(setListing, () => {})
+      if (!(failure instanceof Interrupted)) await list().catch(() => {})
       throw failure
+    } finally {
+      held.current.upload = undefined
+      setUpload(undefined)
     }
   }
   const save = (item: Pending) => run(`Saving ${nameOf(item)}…`, 'Could not save the file.', async () => {
     const saved = await put(nameOf(item), item.body)
+    release()
+    setError('')
     setPending(undefined)
     setChoosing(false)
     setNotice(`Saved ${saved.name}.`)
@@ -109,13 +133,16 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
     return file
   }
 
-  const importFile = async () => {
-    if (!pickFile || !listing) return
+  const importFile = async (pick: PickFile | null) => {
+    if (!pick || !listing) return
     setError('')
     setNotice('')
+    // Phones copy the file first, which can include a download. Browsers may never report a dismissed picker.
+    if (pickVideo) setBusy('Preparing the file…')
     try {
-      const picked = await pickFile([...TEXT, ...MEDIA].join(','))
+      const picked = await pick([...TEXT, ...MEDIA].join(','))
       if (!picked) return
+      held.current.picked = picked
       const dot = picked.name.lastIndexOf('.')
       const ext = dot > 0 ? picked.name.slice(dot) : ''
       const isText = TEXT.includes(ext.toLowerCase())
@@ -124,12 +151,17 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
         : !size ? `${picked.name} is empty.`
           : isText && size > MAX_TEXT ? `${picked.name} is ${sizeOf(size)}. Text files can be up to 64 KB.`
             : size > MAX_FILE ? `${picked.name} is ${sizeOf(size)}. Recordings can be up to 512 MB.` : ''
-      if (problem) return setError(problem)
+      if (problem) {
+        release()
+        return setError(problem)
+      }
       const item = { stem: picked.name.slice(0, dot), ext, body: picked.body }
       setPending(item)
-      if (!taken(listing.files, nameOf(item))) await save(item)
+      if (!taken(listing.files, nameOf(item)) && !nameIssue(nameOf(item), ext)) await save(item)
     } catch (failure) {
       setError(reason(failure, 'Could not open that file.'))
+    } finally {
+      if (pickVideo) setBusy('')
     }
   }
 
@@ -152,12 +184,12 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
 
   if (editing) return (
-    <DocumentEditor narrow={narrow} files={files} source={editing.source} onSave={saveDocument} onClose={onClose}
+    <DocumentEditor approved={approved} onApprove={onApprove} narrow={narrow} files={files} source={editing.source} onSave={saveDocument} onClose={onClose}
       onBack={() => setEditing(undefined)} onInsert={({ file, text }) => onInsert(insertion(file, text))} />
   )
 
   return (
-    <Sheet title={title} testID="files-sheet" narrow={narrow} tall page={page} onClose={onClose}
+    <Sheet title={title} testID="files-sheet" narrow={narrow} tall page={page} onClose={close}
       header={page === 'files' ? null : <View style={{ paddingHorizontal: 12, alignItems: 'flex-start' }}>
         <Button label="Back" icon="back" tone="muted" testID="files-back" disabled={Boolean(busy)} onPress={back} />
       </View>}
@@ -170,7 +202,8 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
 
       {page === 'files' ? <>
         <View style={row}>
-          {pickFile ? <Button kind="primary" label="Import file" icon="plus" testID="file-import" disabled={Boolean(busy) || !listing} onPress={() => void importFile()} /> : null}
+          {pickFile ? <Button kind="primary" label={pickVideo ? 'Import from Files' : 'Import file'} icon="plus" testID="file-import" disabled={Boolean(busy) || !listing} onPress={() => void importFile(pickFile)} /> : null}
+          {pickVideo ? <Button kind="soft" label="Video from Photos" testID="file-import-video" disabled={Boolean(busy) || !listing} onPress={() => void importFile(pickVideo)} /> : null}
           <Button kind="soft" label="New script" testID="file-new" disabled={Boolean(busy) || !listing} onPress={() => { setError(''); setNotice(''); setEditing({}) }} />
           <Button kind="soft" label="Save a reply" testID="file-save-reply" disabled={Boolean(busy) || !listing || !replies.length} onPress={() => { setError(''); setNotice(''); setChoosing(true) }} />
           <Button label="Refresh" tone="muted" testID="files-refresh" disabled={Boolean(busy)} onPress={() => void load()} />
@@ -231,6 +264,7 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
         {nameProblem ? <Txt role="status" testID="file-name-problem" size={13} tone="accent">{nameProblem}</Txt> : null}
         <View style={[row, { justifyContent: 'flex-end' }]}>
           {duplicate ? <Button label="Use a free name" testID="file-name-suggest" onPress={() => setPending({ ...pending, stem: freeStem(files, name.slice(0, -pending.ext.length), pending.ext) })} /> : null}
+          {upload ? <Button label="Cancel upload" testID="file-cancel" disabled={upload.signal.aborted} onPress={() => { upload.abort(); setBusy('Cancelling…') }} /> : null}
           <Button kind="primary" label={busy ? 'Saving…' : 'Save file'} testID="file-save" disabled={Boolean(busy || nameProblem)} onPress={() => void save(pending)} />
         </View>
       </> : null}

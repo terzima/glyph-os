@@ -2,13 +2,15 @@ import { Pair, forget, restore } from './Pair'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView, Platform } from 'react-native'
 import type { Host } from './connection'
+import { DictationSheet } from './DictationSheet'
+import { FinishSheet } from './FinishSheet'
 import { MemorySheet } from './MemorySheet'
-import { ReviewSheet } from './ReviewSheet'
+import { cutUsage, ReviewSheet } from './ReviewSheet'
 import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { contextMemory, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
+import { contextMessages, canConsult, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -86,7 +88,7 @@ function Connected(props: WorkspaceProps) {
     }
   }, [client])
 
-  if (props.disconnect && (state.status === 'unauthorized' || state.status === 'offline')) {
+  if (props.disconnect && (state.status === 'unauthorized' || (!state.snapshot && state.status === 'offline'))) {
     return <View style={{flex:1,alignItems:'center',justifyContent:'center',gap:12}}>
       <Txt>{state.status === 'unauthorized' ? 'Pairing ended.' : 'Can’t reach the Mac. Retrying…'}</Txt>
       <Button label="Forget this connection" testID="forget" onPress={props.disconnect} />
@@ -101,6 +103,9 @@ function Connected(props: WorkspaceProps) {
 /** Which views are open on this device. Closing one never changes the work itself. */
 type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
+  | { kind: 'dictate' }
+  | { kind: 'finish' }
+  | { kind: 'consult' }
   | { kind: 'memory' }
   | { kind: 'settings' }
   | { kind: 'model' }
@@ -130,6 +135,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const [showList, setShowList] = useState(narrow)
   const [sheet, setSheet] = useState<OpenSheet | null>(null)
   const [facts, setFacts] = useState<Record<string, MemoryRef | undefined>>({})
+  const [consults, setConsults] = useState<Record<string, Consultation | undefined>>({})
   const [actions, setActions] = useState<Record<string, ToolRequest | undefined>>({})
   const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
   const activeRef = useRef(layout.active)
@@ -152,12 +158,22 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === running?.id)
   const model = chosenModels[key] ?? thread?.model ?? models[0]!
 
+  const consult = consults[key]
+  const choosePeer = (value?: Consultation) => setConsults(now => ({...now, [key]: value}))
+  const peer = agents.find(a => a.id === consult?.agentId)
+  const approvals = currentApprovals(state.snapshot!.approvals, thread?.id)
+  const approvedCut = approvals.find(a => a.kind === 'cut')
+  const approvedDocument = approvals.find(a => a.kind === 'document')
+  const madeHere = (a: Artifact) => thread?.kind === 'project' && threadMessages.some(m => {
+    const b = m.status === 'completed' ? m.result?.artifact : undefined
+    return b?.edits && b.library === a.library && b.name === a.name && b.revision === a.revision
+  })
   const fact = facts[key]
   const attach = (value?: MemoryRef) => setFacts(now => ({...now,[key]:value && {id:value.id,version:value.version}}))
   const memories = state.snapshot!.memories
   const included = contextMemory(memories, thread, fact)
   const promptFor = (history: HistoryMode = 'provider') =>
-    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included)
+    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included, state.snapshot!.approvals)
   const action = actions[key]
   const select = (value?: ToolRequest) => setActions(now => ({ ...now, [key]: value }))
   const sends = pendingSends(state, key)
@@ -193,10 +209,15 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     }
     if (fact && !providerFor(model)) return setFailure('Select a live model to use a fact.')
     if (fact && !included.some(m => m.kind === 'fact')) return setFailure('That fact changed. Remove it and choose again.')
-    if (fact) attach()
+    if (consult && (!canConsult(model) || action || !peer || (peer.profile?.version ?? '') !== consult.version)) {
+      return setFailure('Consult a specialist in a direct Claude or Codex chat without files. Check your selection.')
+    }
+    if (consult) choosePeer()
+    if (action?.visuals && (viaPaseo(model) || providerFor(model) !== 'codex')) return setFailure('Turn off frame sharing or choose direct Codex.')
     if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
+    if (fact) attach()
     if (action) select()
-    if (thread) return client.send(thread.id, model, confirmedPrompt, history, action, fact)
+    if (thread) return client.send(thread.id, model, confirmedPrompt, history, action, fact, consult)
     try {
       const receipt = await client.startChat(model, confirmedPrompt, action)
       // Stay put if the person has moved on. The chat is in the list either way.
@@ -282,6 +303,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             <Txt role="heading" testID="thread-title" numberOfLines={1} size={15} weight="600">{title}</Txt>
             <Txt numberOfLines={1} size={12.5} tone="muted">{subtitle}</Txt>
           </View>
+          {thread?.kind === 'project' && !thread.work?.archived && <Button label="Finish" testID="finish-project" onPress={() => setSheet({kind:'finish'})} />}
           {thread?.kind === 'project' ? <Button label="Files" testID="project-files" kind="soft" onPress={() => setSheet({ kind: 'files' })} /> : null}
           {thread && thread.kind !== 'project' && sent.length ? (
             <Button label={narrow ? '+ Project' : 'Start project'} testID="start-project" onPress={() => setSheet({ kind: 'promote' })} />
@@ -311,29 +333,61 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         ) : null}
 
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
+          {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
+          {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
+          {!thread?.work?.archived && <Button testID="dictate" label="Dictate" onPress={() => setSheet({kind:'dictate'})} />}
+          {consult ? <Button testID="remove-consult"  label={'Ask ' + peer?.name + ' · Remove'} onPress={() => choosePeer()} /> :
+            agent && canConsult(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
           {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
           {fact && <Button label="Remove fact" testID="remove-fact" onPress={() => attach()} />}
           <Button testID="open-library"  label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
             kind={action ? 'soft' : 'plain'} onPress={() => setSheet({ kind: 'library' })} />
+          {action?.tool === 'cut' && (action.visuals || (providerFor(model) === 'codex' && !viaPaseo(model))) ?
+            <Button testID="share-frames" label={action.visuals ? 'Sharing frames · Turn off' : 'Share sample frames with Codex'}
+              kind={action.visuals ? 'soft' : 'plain'} onPress={() => select({...action, visuals: action.visuals ? undefined : true})} /> : null}
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
           {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
               prompt: promptFor() })} /> : null}
         </View>
-        <Composer
+        {thread?.work?.archived ? (
+          <View testID="archived-bar" style={{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:18,paddingBottom:14}}>
+            <Txt tone="muted" style={{flex:1}}>Archived. History, files and approvals are kept.</Txt>
+            <Button label="Reopen" testID="reopen-project" kind="primary" onPress={() => setSheet({kind:'finish'})} />
+          </View>
+        ) : <Composer
           key={`composer-${key}`} text={draftText(state, key)} model={model} status={status}
           placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'Start a new chat'}
           busy={Boolean(running) || sends.length > 0 || creating.length > 0}
           enterSends={!narrow} autoFocus={isNew && !showList}
           onChange={(text) => client.setDraft(key, text)} onSend={() => void send()} onStop={running ? () => cancel(running) : undefined}
           onPickModel={() => setSheet({ kind: 'model' })} onFocus={() => setShowList(false)}
-        />
+        />}
       </View>
 
+      {sheet?.kind === 'dictate' && <DictationSheet key={key} narrow={narrow} onClose={closeSheet}
+        available={() => client.speechAvailable()} transcribe={(audio,signal) => client.dictate(audio,signal)} onInsert={insert} />}
+      {sheet?.kind === 'finish' && thread?.kind === 'project' && (
+        <FinishSheet key={key} narrow={narrow} onClose={closeSheet} thread={thread} messages={threadMessages}
+          busy={Boolean(running) || sends.length > 0} onSubmit={action => client.submit(action)} />
+      )}
+      {sheet?.kind === 'consult' && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
+        <Txt>Two model calls. The specialist receives only your next message and their profile. Their reply goes to {agent?.name} for the final answer. No file tools or further delegation.</Txt>
+        {agents.filter(a => a.id !== agent?.id && !a.profile?.error).map(a => {
+          const dm = threads.find(t => t.kind === 'dm' && t.agentId === a.id)
+          const selected = dm && canConsult(dm.model) ? dm.model : model
+          return <Button key={a.id} testID={'consult-' + a.id} label={a.name + ' · ' + selected}
+            onPress={() => { choosePeer({agentId:a.id, version:a.profile?.version ?? '', model:selected}); closeSheet() }} />
+        })}
+      </Sheet>}
       {sheet?.kind === 'memory' && thread ? <MemorySheet key={key} client={client} thread={thread} agents={agents}
         messages={threadMessages} memories={memories} narrow={narrow} onClose={closeSheet}
         onAttach={memory => { attach(memory); closeSheet() }} /> : null}
-      {sheet?.kind === 'play' ? <ReviewSheet narrow={narrow} name={sheet.artifact.name} url={sheet.url}
+      {sheet?.kind === 'play' ? <ReviewSheet usage={cutUsage(threadMessages, sheet.artifact)} approval={thread && madeHere(sheet.artifact) ? {
+          revision: sheet.artifact.revision!, current: approvedCut,
+          onApprove: () => client.submit({ type:'approve', kind:'cut', threadId:thread.id, version:approvedCut?.version ?? 0,
+            library:sheet.artifact.library, name:sheet.artifact.name, revision:sheet.artifact.revision! }),
+        } : undefined} narrow={narrow} name={sheet.artifact.name} url={sheet.url}
         onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library' }) : closeSheet()}
         onReveal={() => reveal(sheet.artifact.library, sheet.artifact.name)} onInsert={insert}
         onRevise={(!agent || agent.tools?.includes('cut')) && sheet.artifact.sources && sheet.artifact.edits && !action ? text => {
@@ -345,7 +399,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true)}
         onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
-        <FilesSheet key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
+        <FilesSheet approved={approvedDocument} onApprove={({file,text}) => client.submit({
+          type:'approve', kind:'document', threadId:key, version:approvedDocument?.version ?? 0, name:file.name, text
+        })} key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
           onInsert={insert} />
       ) : null}
       {sheet?.kind === 'settings' ? (
@@ -381,10 +437,12 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
+          {consult && <Txt>{peer?.name} · {consult.model} receives your new message and their profile first. Their answer is added to this request.</Txt>}
+          {action?.visuals && <Txt>Includes sampled frames from the selected clips.</Txt>}
           <Txt tone="muted">Chat context for the selected connection. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
-          {threadMessages.some(m => m.role === 'assistant' && m.status === 'completed' && providerFor(m.model)) ? (
+          {contextMessages(threadMessages, thread).some(m => m.role === 'assistant' && m.status === 'completed' && providerFor(m.model)) ? (
             <View style={{ gap: 6 }}>
               <Txt weight="600">Conversation history</Txt>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>

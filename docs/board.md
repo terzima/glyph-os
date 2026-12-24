@@ -1,15 +1,13 @@
 # Work board
 
-## M6 · Reviewed memory
+## M7 · Cross-device daily use trial
 
-Active decisions and preferences carry into fresh context. Facts attach to one send. Search, revision history, revocation and Markdown export work on synthetic data. Next, preserve approved artifact versions across tasks. Verify permissions, cancellation and recovery before enabling delegated work.
+[Try the Mac build](../README.md#try-the-mac-prototype) and [pair a device](../README.md#connect-a-phone). Direct CLI connections remain the default. Background hosting, remembered native devices, specialist consultation and sharing video frames each need an explicit choice.
 
-## M5 · Paired phone trial
+- Synthetic journeys cover portable profiles, scoped memory, native upload handling, playback, exact approvals, fresh context after finishing and a specialist handoff. The Mac package smoke check exercises background attachment and reattachment. See the [coverage register](testing.md).
+- Next, sign the native clients and verify real device pairing, Tailscale routing, wake recovery, microphone permissions, iCloud transfers, tablet layout and timestamp seeking. Check Mac login, file access, sign-in and recovery under the login agent with a disposable workspace first.
+- Run a real Lola edit with owner-selected footage. Evaluate first-cut quality, speech timing, frame coverage, revision fidelity and spend. Interrupted calls and unlinked work can leave gaps in usage totals.
 
-[Connect a phone](../README.md#connect-a-phone). The simulated private proxy journey covers a paired chat, reload, denied access, revocation and a private video link. Native exports are available. Verify real Serve routing, phone sleep and reconnect, native signing, keyboard layout and timestamp seeking on physical devices. Mobile uploads currently use the browser.
+## Remaining work
 
-## M4 · Portable agents and local tools
-
-[Try the Mac app](../README.md#try-the-mac-prototype). Create or import a portable agent, enable selected Library tools, start a project, edit Markdown, make a cut from Library, review it at a timestamp and prepare a new version. Direct is the default live route. The optional local Paseo service handles individual turns.
-
-- Verified import, access enforcement and revision handling with synthetic inputs and scripted replies. Check actual footage, speech timing, visible Mac playback, model quality and effort on the first real edit. No visual analysis or publishing.
+Keep unsynced drafts recoverable after mobile termination. Establish bounded permissions, recovery and usage attribution before autonomous delegation or schedules. General tool installation, reference search across the Library, specialist workbenches and distribution remain open.

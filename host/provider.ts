@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
+  specialist?: { name: string; prompt: string; model: Model }
   action?: ToolRequest
   prompt?: string
   model: Model
