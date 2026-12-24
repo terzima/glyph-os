@@ -111,9 +111,10 @@ type OpenSheet =
   | { kind: 'memory' }
   | { kind: 'settings' }
   | { kind: 'model' }
-  | { kind: 'play'; artifact: Artifact; url: string; fromLibrary: boolean }
-  | { kind: 'files' | 'library' }
-  | { kind: 'avatar'; agentId: string; fromSettings: boolean }
+  | { kind: 'play'; artifact: Artifact; url: string; fromLibrary: boolean; tool?: string }
+  | { kind: 'files' }
+  | { kind: 'library'; tool?: string }
+  | { kind: 'avatar'; agentId: string; fromSettings: boolean; section?: 'tools' }
   | { kind: 'promote' }
   | { kind: 'review'; history: HistoryMode; prompt: string; model: Model; key: string }
 
@@ -262,10 +263,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     : key !== sheet.key || model !== sheet.model || sheet.prompt !== promptFor(sheet.history)
       ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
-  const play = async (artifact: Artifact, fromLibrary = false) => {
+  const play = async (artifact: Artifact, fromLibrary = false, tool?: string) => {
     try {
       const url = await client.playback(artifact.library, artifact.name, artifact.revision!)
-      if (activeRef.current === layout.active) setSheet({ kind: 'play', artifact, url, fromLibrary })
+      if (activeRef.current === layout.active) setSheet({ kind: 'play', artifact, url, fromLibrary, tool })
     } catch {
       closeSheet()
       setFailure('Can’t open this revision. Check the library folder and refresh the file list.')
@@ -376,6 +377,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
       </View>
 
       {sheet?.kind === 'mcp' && agent && <McpSheet key={key} narrow={narrow} agentName={agent.name} onClose={closeSheet}
+        allowed={agent.tools} revising={action?.baseline ? action.tool : undefined}
+        onLibrary={tool => setSheet({ kind: 'library', tool })} onSettings={() => setSheet({ kind: 'avatar', agentId: agent.id, fromSettings: false, section: 'tools' })}
         load={() => client.mcpTools(key)} call={(id,args,signal) => client.callMcp(key,id,args,signal)} onInsert={insert} />}
       {sheet?.kind === 'finish' && thread?.kind === 'project' && (
         <FinishSheet key={key} narrow={narrow} onClose={closeSheet} thread={thread} messages={threadMessages}
@@ -403,15 +406,15 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           onApprove: () => client.submit({ type:'approve', kind:'cut', threadId:thread.id, version:approvedCut?.version ?? 0,
             library:sheet.artifact.library, name:sheet.artifact.name, revision:sheet.artifact.revision! }),
         } : undefined} narrow={narrow} name={sheet.artifact.name} url={sheet.url}
-        onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library' }) : closeSheet()}
+        onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library', tool: sheet.tool }) : closeSheet()}
         onReveal={() => reveal(sheet.artifact.library, sheet.artifact.name)} onInsert={insert}
         onRevise={(!agent || agent.tools?.includes('cut')) && sheet.artifact.sources && sheet.artifact.edits && !action ? text => {
           const { library, name, revision, edits, sources } = sheet.artifact
           select({ library, references: sheet.artifact.references, files: sources!, tool: 'cut', baseline: { name, revision: revision!, edits: edits! } })
           insert(text)
         } : undefined} /> : null}
-      {sheet?.kind === 'library' ? <LibrarySheet allowed={agent?.tools} key={key} client={client} narrow={narrow} selection={action}
-        onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true)}
+      {sheet?.kind === 'library' ? <LibrarySheet allowed={agent?.tools} key={key} client={client} narrow={narrow} selection={action} initialTool={sheet.tool}
+        onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true, sheet.tool)}
         onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
         <FilesSheet approved={approvedDocument} onApprove={({file,text}) => client.submit({
@@ -431,7 +434,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <ModelSheet messages={threadMessages} client={client} narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
       ) : null}
       {sheet?.kind === 'avatar' && editing ? (
-        <AgentSheet client={client} key={editing.id}
+        <AgentSheet initialSection={sheet.section} client={client} key={editing.id}
           narrow={narrow} onClose={closeSheet} agent={editing} index={agents.indexOf(editing)}
           onTool={(tool, enabled) => client.submit({ type: 'setTool', agentId: editing.id, tool, enabled, version: editing.toolVersion! })}
           onSave={async (action) => {

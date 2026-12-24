@@ -76,6 +76,12 @@ Open the agent’s avatar → **Tools**. New and imported agents start with Libr
 
 Set default and consultation models in the agent profile. The default applies before the first message. A specialist can receive a separate question while the lead keeps the original request. In **Make a draft**, search by filename and select inspiration separately. Reference clips can inform the model but never become source footage.
 
+In an agent chat, open **Tools → Make a draft**, choose footage and optional references, and press **Use in next message**. Describe the edit and send to a live model. Glyph runs the local media tools on selected inputs for that turn. To discuss clips before rendering, enable **Analyze footage** under **Tools → Manage agent tools**. Analysis sends timing, format and available transcripts only. It cannot judge the visuals. Specialist consultations have no Library access.
+
+### Share a tool
+
+For reusable instructions, share a self-contained `SKILL.md`. For a custom read-only integration, distribute a local MCP server with installation instructions and a sample grant like the one below. Keep credentials, agent IDs and machine paths local to each installation. Removing the grant disables the next call. File-writing actions such as a render still require a built-in host implementation with explicit inputs and output checks.
+
 **Tools** runs one explicitly selected MCP tool at a time. On the host create `~/Library/Application Support/local.glyph.os/mcp.json` with mode 600. For example, replace the paths and names with a trusted local server and an agent folder ID.
 
 ```json

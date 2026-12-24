@@ -39,6 +39,16 @@ async function setup(t: TestContext) {
   }
 }
 
+test('analysis gives the model clip timing without frames or a render', { skip }, async t => {
+  const { action, asked, folder, run } = await setup(t)
+  const before = readdirSync(folder)
+  const reply = await run({ ...action, tool: 'analyze', references: undefined }, 'Review the opening.')
+  assert.match(asked[0].extra, /Video:/)
+  assert.deepEqual(asked[0].frames, [])
+  assert.equal(reply.text, 'Review the opening.')
+  assert.deepEqual(readdirSync(folder), before)
+})
+
 test('a reference guides a cut and its revision but is never edit footage', { skip, timeout: 60_000 }, async t => {
   const { action, asked, folder, pick, run } = await setup(t)
   const first = await run(action)

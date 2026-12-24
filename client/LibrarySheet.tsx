@@ -15,6 +15,8 @@ type Props = {
   onClose(): void
   allowed?: string[]
   selection?: ToolRequest
+  /** Tool to open with. Files already selected stay selected. */
+  initialTool?: string
   onPlay(id: string, file: ProjectFile): void
   onUse(value: ToolRequest): void
 }
@@ -28,10 +30,10 @@ const plain = (name: string) => name.normalize().toLowerCase()
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
 
-export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUse, onPlay }: Props) {
+export function LibrarySheet({ allowed, client, narrow, onClose, selection, initialTool, onUse, onPlay }: Props) {
   const colors = useColors()
   const [info, setInfo] = useState<LibraryInfo>()
-  const [toolId, setToolId] = useState(selection?.tool)
+  const [toolId, setToolId] = useState(initialTool ?? selection?.tool)
   /** In the order chosen, which is the order the tool receives. */
   const [picked, setPicked] = useState(selection?.files ?? [])
   /** Inspiration for a draft. Kept apart from picked so a reference is never sent as footage. */

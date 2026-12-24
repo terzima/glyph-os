@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { TextInput, View } from 'react-native'
+import { libraryTools } from '../contracts'
 import { growingInput } from './platform'
 import { Button, Sheet, Txt, useColors } from './ui'
 
@@ -7,6 +8,12 @@ type Tool = { id: string; label: string; tool: string; example: Record<string, u
 type Props = {
   narrow: boolean
   agentName: string
+  /** Built-in Library tools turned on for this agent. */
+  allowed?: string[]
+  /** Tool of the revision in progress. Its source files can't go to another tool. */
+  revising?: string
+  onLibrary(tool: string): void
+  onSettings(): void
   /** Tools the owner granted to this agent on the Mac. */
   load(): Promise<Tool[]>
   /** One call. It must never retry. */
@@ -18,7 +25,7 @@ type Props = {
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'The tool could not run.'
 
-export function McpSheet({ narrow, agentName, load, call, onInsert, onClose }: Props) {
+export function McpSheet({ narrow, agentName, allowed, revising, onLibrary, onSettings, load, call, onInsert, onClose }: Props) {
   const colors = useColors()
   const [tools, setTools] = useState<Tool[] | null>(null)
   const [tool, setTool] = useState<Tool | null>(null)
@@ -64,12 +71,32 @@ export function McpSheet({ narrow, agentName, load, call, onInsert, onClose }: P
     setRunning(false)
   }
 
+  const builtIns = Object.entries(libraryTools).filter(([id]) => allowed?.includes(id))
   const box = [{ color: colors.ink, fontSize: 16, lineHeight: 23, maxHeight: 320, padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 12, textAlignVertical: 'top' as const }, growingInput]
   return (
     <Sheet title={`${agentName}’s tools`} testID="mcp" narrow={narrow} onClose={onClose}>
+      {result === null ? <View testID="builtin-tools" style={{ gap: 8 }}>
+        <Txt weight="600">Built-in tools</Txt>
+        {builtIns.map(([id, { label, detail: summary }]) => {
+          const blocked = revising !== undefined && revising !== id
+          const detail = blocked ? 'Finish or remove the current revision first.' : summary
+          return <Button key={id} testID={'builtin-' + id} label={detail ? `${label}. ${detail}` : label} kind="soft" disabled={running || blocked}
+            onPress={() => onLibrary(id)} style={{ paddingVertical: 10 }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Txt weight="600">{label}</Txt>
+              {detail ? <Txt size={13} tone="muted">{detail}</Txt> : null}
+            </View>
+          </Button>
+        })}
+        {!builtIns.length ?
+          <Txt testID="builtin-empty" tone="muted">Built-in tools are off for {agentName}. Turn them on in the Tools tab of {agentName}’s settings.</Txt>
+        : null}
+        <Button label="Manage agent tools" testID="builtin-settings" kind="soft" disabled={running} onPress={onSettings} />
+      </View> : null}
+      <Txt weight="600">MCP tools (optional)</Txt>
       <Txt tone="muted">Runs once on your Mac when you press Run. You check the result before it goes into your draft. Nothing is sent to a model.</Txt>
       {!tools && !note ? <Txt role="status">Loading…</Txt> : null}
-      {tools && !tools.length ? <Txt testID="mcp-empty">No tools are set up for {agentName}. Add them to mcp.json in Glyph’s data folder on the host Mac.</Txt> : null}
+      {tools && !tools.length ? <Txt testID="mcp-empty">No MCP tools are set up for {agentName}. To add some, edit mcp.json in Glyph’s data folder on the host Mac.</Txt> : null}
       {result === null ? <>
         {tools && tools.length > 1 ? <View style={{ gap: 6 }}>
           {tools.map(item => <Button key={item.id} testID={'mcp-tool-' + item.id} label={item.label} disabled={running}

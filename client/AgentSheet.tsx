@@ -64,7 +64,8 @@ function problemIn(form: Form) {
   return empty ? `Add text to ${empty.id} to save.` : ''
 }
 
-export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTool }: {
+export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTool, initialSection }: {
+  initialSection?: Section
   client: GlyphClient
   onTool(tool: string, enabled: boolean): Promise<unknown>
   agent: Agent; index: number; narrow: boolean; onClose(): void; onSave(action: ProfileAction): Promise<unknown>
@@ -75,7 +76,7 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
   latestRef.current = latest
   // base is what these edits started from. Its version is what gets saved, so the host can refuse a stale write.
   const [{ base, form }, setEdit] = useState({ base: latest, form: latest })
-  const [section, setSection] = useState<Section>('profile')
+  const [section, setSection] = useState<Section>(initialSection ?? 'profile')
   const [skillId, setSkillId] = useState<string | null>(null)
   const [choosing, setChoosing] = useState<ModelKey | null>(null)
   const [busy, setBusy] = useState(false)
@@ -197,7 +198,7 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       {section === 'tools' ? <View style={{ gap: 12 }}>
         <Txt weight="600">Library tools on this Mac</Txt>
         <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. You still choose files for each request. Provider software may have its own file access.</Txt>
-        {Object.entries(libraryTools).map(([id, label]) => {
+        {Object.entries(libraryTools).map(([id, { label }]) => {
           const enabled = agent.tools?.includes(id)
           return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Txt style={{ flex: 1 }}>{label}</Txt>
