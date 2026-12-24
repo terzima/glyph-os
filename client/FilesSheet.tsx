@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import { Pressable, ScrollView, TextInput, View } from 'react-native'
 import type { Message, ProjectFile } from '../contracts'
 import { titleFrom, type GlyphClient } from './connection'
+import { DocumentEditor, editable, freeStem, MAX_TEXT, nameIssue, nameOf, same, taken, type Revision } from './DocumentEditor'
 import { pickFile } from './pickFile'
 import { Button, Sheet, Txt, useColors } from './ui'
 
-const MAX_TEXT = 64 * 1024
 const MAX_FILE = 512 * 1024 * 1024
 const PAGE = 12
+const FILTER_FROM = 6
 // Every entry must also be accepted by host/files.ts.
 const TEXT = ['.md', '.txt', '.csv', '.tsv', '.json', '.srt', '.vtt']
 const MEDIA = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.mp3', '.m4a', '.wav', '.aac', '.flac', '.ogg', '.opus', '.aif', '.aiff']
@@ -30,19 +31,6 @@ const sizeOf = (bytes: number) => bytes < 1024 ? `${bytes} B`
 // Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
 const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.name === 'Error' && failure.message ? failure.message : fallback
 
-// Mac file names usually ignore case, so "Notes.md" and "notes.md" are the same file.
-const same = (a: string, b: string) => a.normalize().toLowerCase() === b.normalize().toLowerCase()
-const taken = (files: ProjectFile[], name: string) => files.some((file) => same(file.name, name))
-function freeStem(files: ProjectFile[], stem: string, ext: string) {
-  let next = stem
-  for (let n = 2; taken(files, next + ext); n++) next = `${stem} ${n}`
-  return next
-}
-const nameOf = ({ stem, ext }: Pending) => {
-  const trimmed = stem.trim()
-  return (trimmed.toLowerCase().endsWith(ext.toLowerCase()) ? trimmed.slice(0, -ext.length).trim() : trimmed) + ext
-}
-
 /** Exactly what the draft receives, and what the preview shows. */
 const insertion = ({ name, kind }: ProjectFile, text: string) => kind === 'text'
   ? `File: ${name}\n\n${text}`
@@ -54,12 +42,16 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [preview, setPreview] = useState<{ file: ProjectFile; text: string }>()
+  const [preview, setPreview] = useState<Revision>()
   const [choosing, setChoosing] = useState(false)
   const [shown, setShown] = useState(PAGE)
   const [pending, setPending] = useState<Pending>()
+  const [editing, setEditing] = useState<{ source?: Revision }>()
+  const [filter, setFilter] = useState('')
 
   const files = listing?.files ?? []
+  const filterable = files.length >= FILTER_FROM
+  const visible = filterable ? files.filter((file) => file.name.normalize().toLowerCase().includes(filter.trim().normalize().toLowerCase())) : files
   const replies = messages.filter((message) => message.threadId === project && message.role === 'assistant'
     && message.status === 'completed' && !message.result?.error && message.text.trim())
 
@@ -86,19 +78,36 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
     setPreview({ file, text })
   })
 
-  const save = (item: Pending) => run(`Saving ${nameOf(item)}…`, 'Could not save the file.', async () => {
+  const put = async (name: string, body: Blob) => {
     try {
-      const saved = await client.putFile(project, nameOf(item), item.body)
-      setListing((old) => old && { ...old, files: [...old.files.filter(({ name }) => !same(name, saved.name)), saved] })
-      setPending(undefined)
-      setChoosing(false)
-      setNotice(`Saved ${saved.name}.`)
+      const saved = await client.putFile(project, name, body)
+      setListing((old) => old && { ...old, files: [...old.files.filter((file) => !same(file.name, saved.name)), saved] })
+      setFilter('')
+      return saved
     } catch (failure) {
       // The file may have landed, or someone else may hold the name. Show the current list either way.
       await client.projectFiles(project).then(setListing, () => {})
       throw failure
     }
+  }
+  const save = (item: Pending) => run(`Saving ${nameOf(item)}…`, 'Could not save the file.', async () => {
+    const saved = await put(nameOf(item), item.body)
+    setPending(undefined)
+    setChoosing(false)
+    setNotice(`Saved ${saved.name}.`)
   })
+  const saveDocument = async (name: string, text: string) => {
+    const body = new Blob([text], { type: 'text/plain' })
+    const file = await put(name, body).catch(async (failure): Promise<ProjectFile> => {
+      // If only the reply was lost, the file already holds this text. Saving again would leave two copies.
+      const landed = await client.inspectFile(project, name).catch(() => undefined)
+      if (landed?.text !== text) throw new Error(reason(failure, 'Could not reach Glyph. Try again.'))
+      return { name, size: body.size, kind: 'text' }
+    })
+    // Going back from the editor shows the version just saved.
+    setPreview({ file, text })
+    return file
+  }
 
   const importFile = async () => {
     if (!pickFile || !listing) return
@@ -135,21 +144,25 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
   const name = pending ? nameOf(pending) : ''
   const duplicate = Boolean(pending) && !busy && taken(files, name)
   const nameProblem = !pending || busy ? ''
-    : name === pending.ext ? 'Name the file.'
-      : name.startsWith('.') || /[\/\\:\p{Cc}]/u.test(name) ? 'Use a name without slashes or colons that doesn’t start with a dot.'
-        : duplicate ? `${name} is already in this project. Choose another name, or go back to keep the existing file.` : ''
+    : nameIssue(name, pending.ext) || (duplicate ? `${name} is already in this project. Choose another name, or go back to keep the existing file.` : '')
 
   const page = pending ? 'name' : preview ? 'preview' : choosing ? 'replies' : 'files'
   const title = { name: 'Name this file', preview: preview?.file.name ?? '', replies: 'Save a reply', files: 'Files' }[page]
   const frame = { borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base } as const
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
 
+  if (editing) return (
+    <DocumentEditor narrow={narrow} files={files} source={editing.source} onSave={saveDocument} onClose={onClose}
+      onBack={() => setEditing(undefined)} onInsert={({ file, text }) => onInsert(insertion(file, text))} />
+  )
+
   return (
     <Sheet title={title} testID="files-sheet" narrow={narrow} tall page={page} onClose={onClose}
       header={page === 'files' ? null : <View style={{ paddingHorizontal: 12, alignItems: 'flex-start' }}>
         <Button label="Back" icon="back" tone="muted" testID="files-back" disabled={Boolean(busy)} onPress={back} />
       </View>}
-      footer={preview && page === 'preview' ? <View style={{ paddingHorizontal: 22, paddingVertical: 14, borderTopWidth: 1, borderColor: colors.line, alignItems: 'flex-end' }}>
+      footer={preview && page === 'preview' ? <View style={{ paddingHorizontal: 22, paddingVertical: 14, borderTopWidth: 1, borderColor: colors.line, flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+        {editable(preview.file) ? <Button kind="soft" label="Edit" testID="file-edit" onPress={() => { setError(''); setNotice(''); setEditing({ source: preview }) }} /> : null}
         <Button kind="primary" label="Insert into draft" testID="file-insert" onPress={() => onInsert(insertion(preview.file, preview.text))} />
       </View> : null}>
       {error ? <Txt role="alert" testID="files-error" tone="accent">{error}</Txt> : null}
@@ -158,6 +171,7 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
       {page === 'files' ? <>
         <View style={row}>
           {pickFile ? <Button kind="primary" label="Import file" icon="plus" testID="file-import" disabled={Boolean(busy) || !listing} onPress={() => void importFile()} /> : null}
+          <Button kind="soft" label="New script" testID="file-new" disabled={Boolean(busy) || !listing} onPress={() => { setError(''); setNotice(''); setEditing({}) }} />
           <Button kind="soft" label="Save a reply" testID="file-save-reply" disabled={Boolean(busy) || !listing || !replies.length} onPress={() => { setError(''); setNotice(''); setChoosing(true) }} />
           <Button label="Refresh" tone="muted" testID="files-refresh" disabled={Boolean(busy)} onPress={() => void load()} />
         </View>
@@ -165,10 +179,13 @@ export function FilesSheet({ narrow, onClose, client, project, messages, onInser
 
         {listing && !files.length ? <View testID="files-empty" style={[frame, { padding: 18, gap: 4 }]}>
           <Txt weight="600">No files yet</Txt>
-          <Txt tone="muted">Import a file, or save a finished reply as Markdown.</Txt>
+          <Txt tone="muted">Write a script, import a file, or save a finished reply as Markdown.</Txt>
         </View> : null}
-        {files.length ? <View testID="files-list" style={{ gap: 8 }}>
-          {files.map((file) => (
+        {filterable ? <TextInput aria-label="Filter files by name" testID="files-filter" placeholder="Filter by name" placeholderTextColor={colors.muted} value={filter} onChangeText={setFilter}
+          style={[frame, { minHeight: 42, paddingHorizontal: 13, color: colors.ink, fontSize: 16 }]} /> : null}
+        {files.length && !visible.length ? <Txt role="status" testID="files-no-match" tone="muted">No files match that name.</Txt> : null}
+        {visible.length ? <View testID="files-list" style={{ gap: 8 }}>
+          {visible.map((file) => (
             <View key={file.name} testID={`file-${file.name}`} style={[frame, { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 14, paddingRight: 8, paddingVertical: 8 }]}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Txt weight="500" numberOfLines={2}>{file.name}</Txt>

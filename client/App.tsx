@@ -1,5 +1,6 @@
+import { ReviewSheet } from './ReviewSheet'
 import { LibrarySheet } from './LibrarySheet'
-import type { ToolRequest } from '../contracts'
+import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
 import { livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
@@ -73,6 +74,7 @@ type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
   | { kind: 'settings' }
   | { kind: 'model' }
+  | { kind: 'play'; artifact: Artifact; url: string; fromLibrary: boolean }
   | { kind: 'files' | 'library' }
   | { kind: 'avatar'; agentId: string; fromSettings: boolean }
   | { kind: 'promote' }
@@ -92,6 +94,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
   const colors = useColors()
   const narrow = useWindowDimensions().width < NARROW
   const { agents, threads, messages } = state.snapshot!
+  const [brand, setBrand] = useState(() => store.get('glyph.brand') || 'Glyph')
   const [layout, setLayout] = useState(readLayout)
   // Phones open to the list. A desktop window that becomes narrow stays in its conversation.
   const [showList, setShowList] = useState(narrow)
@@ -193,13 +196,28 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
     : key !== sheet.key || model !== sheet.model || sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages, sheet.history)
       ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
+  const play = async (artifact: Artifact, fromLibrary = false) => {
+    try {
+      const url = await client.playback(artifact.library, artifact.name, artifact.revision!)
+      if (activeRef.current === layout.active) setSheet({ kind: 'play', artifact, url, fromLibrary })
+    } catch {
+      closeSheet()
+      setFailure('Can’t open this revision. Check the library folder and refresh the file list.')
+    }
+  }
+  const reveal = (library: string, name: string) => void client.reveal(library, name).catch(() => setFailure('Check the selected Library folder and reconnect its drive.'))
+  const insert = (text: string) => {
+    const draft = draftText(client.getState(), key)
+    client.setDraft(key, draft ? draft + '\n\n' + text : text)
+    closeSheet()
+  }
   const editing = sheet?.kind === 'avatar' ? agents.find(({ id }) => id === sheet.agentId) : undefined
 
   // Both panes stay mounted at every width so a resize keeps the text box, its caret and its focus.
   return (
     <View style={{ flex: 1, flexDirection: 'row' }}>
       <View testID="sidebar" style={{ display: narrow && !showList ? 'none' : 'flex', width: narrow ? '100%' : 288, backgroundColor: narrow ? colors.base : colors.panel }}>
-        <Sidebar state={state} currentId={narrow ? null : thread?.id ?? null} onOpen={open} onNewChat={openNew} onSettings={() => setSheet({ kind: 'settings' })} />
+        <Sidebar brand={brand} state={state} currentId={narrow ? null : thread?.id ?? null} onOpen={open} onNewChat={openNew} onSettings={() => setSheet({ kind: 'settings' })} />
       </View>
 
       <View testID="conversation" role="main" style={{ display: narrow && showList ? 'none' : 'flex', flex: 1, minWidth: 0 }}>
@@ -241,7 +259,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         <Messages
           key={`messages-${key}`} messages={threadMessages} pending={pending} agent={agent} offline={state.status !== 'live'}
           empty={<Empty title={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'What’s on your mind?'}>{thread ? null : 'Pick a model below and start typing. No agent or project needed.'}</Empty>}
-          onReveal={(library, name) => void client.reveal(library, name).catch(() => setFailure('Check the selected Library folder and reconnect its drive.'))}
+          onReveal={reveal} onReview={artifact => void play(artifact)}
           projectFor={projectFor} onOpenProject={open} onCancel={cancel}
         />
 
@@ -253,7 +271,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         ) : null}
 
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
-          <Button testID="open-library" label={action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
+          <Button testID="open-library" label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
             kind={action ? 'soft' : 'plain'} onPress={() => setSheet({ kind: 'library' })} />
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
           {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
@@ -270,18 +288,28 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
         />
       </View>
 
+      {sheet?.kind === 'play' ? <ReviewSheet narrow={narrow} name={sheet.artifact.name} url={sheet.url}
+        onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library' }) : closeSheet()}
+        onReveal={() => reveal(sheet.artifact.library, sheet.artifact.name)} onInsert={insert}
+        onRevise={sheet.artifact.sources && sheet.artifact.edits && !action ? text => {
+          const { library, name, revision, edits, sources } = sheet.artifact
+          select({ library, files: sources!, tool: 'cut', baseline: { name, revision: revision!, edits: edits! } })
+          insert(text)
+        } : undefined} /> : null}
       {sheet?.kind === 'library' ? <LibrarySheet key={key} client={client} narrow={narrow} selection={action}
+        onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true)}
         onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
         <FilesSheet key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
-          onInsert={text => {
-            const draft = draftText(client.getState(), key)
-            client.setDraft(key, draft ? draft + '\n\n' + text : text)
-            closeSheet()
-          }} />
+          onInsert={insert} />
       ) : null}
       {sheet?.kind === 'settings' ? (
-        <SettingsSheet client={client} narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId) => setSheet({ kind: 'avatar', agentId, fromSettings: true })} />
+        <SettingsSheet brand={brand} onBrand={name => { store.set('glyph.brand', name); setBrand(name) }}
+          onCreated={id => {
+            open(id)
+            const agentId = client.getState().snapshot?.threads.find(t => t.id === id)?.agentId
+            setSheet(agentId ? { kind: 'avatar', agentId, fromSettings: false } : null)
+          }} client={client} narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId) => setSheet({ kind: 'avatar', agentId, fromSettings: true })} />
       ) : null}
       {sheet?.kind === 'model' ? (
         <ModelSheet messages={threadMessages} client={client} narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
@@ -307,7 +335,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
             <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
-          <Txt tone="muted">Chat context for the local CLI. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
+          <Txt tone="muted">Chat context for the selected connection. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
           {threadMessages.some(m => m.role === 'assistant' && m.status === 'completed' && providerFor(m.model)) ? (
@@ -316,10 +344,10 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
                 {(['fresh', 'provider', 'all'] as const).map(history =>
                   <Button key={history} testID={'history-' + history} kind={sheet.history === history ? 'primary' : 'soft'}
-                    label={{ fresh: 'None', provider: 'This provider', all: 'All providers' }[history]}
+                    label={{ fresh: 'None', provider: 'This connection', all: 'All connections' }[history]}
                     onPress={() => setSheet({ ...sheet, history, prompt: livePrompt(model, draftText(state, key), agent, thread, threadMessages, history) })} />)}
               </View>
-              <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other providers with this one. ' : ''}Up to six exchanges. Agent instructions and the project brief stay included.</Txt>
+              <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions and the project brief stay included.</Txt>
             </View>
           ) : null}
           <Txt selectable testID="review-prompt">{sheet.prompt}</Txt>

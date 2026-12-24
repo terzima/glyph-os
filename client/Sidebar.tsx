@@ -5,6 +5,7 @@ import { draftText, type ClientState } from './connection'
 import { Avatar, Button, currentPage, Logo, Txt, useColors } from './ui'
 
 type Props = {
+  brand: string
   state: ClientState
   currentId: string | null
   onOpen(threadId: string): void
@@ -12,7 +13,7 @@ type Props = {
   onSettings(): void
 }
 
-export function Sidebar({ state, currentId, onOpen, onNewChat, onSettings }: Props) {
+export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings }: Props) {
   const colors = useColors()
   const { agents, threads, messages } = state.snapshot!
   const projects = threads.filter((thread) => thread.kind === 'project')
@@ -56,7 +57,7 @@ export function Sidebar({ state, currentId, onOpen, onNewChat, onSettings }: Pro
     <>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 18, paddingRight: 10, paddingTop: 14, paddingBottom: 6 }}>
         <Logo />
-        <Txt size={17} weight="700" style={{ flex: 1, letterSpacing: -0.5 }}>Glyph</Txt>
+        <Txt numberOfLines={1} testID="workspace-name" size={17} weight="700" style={{ flex: 1, letterSpacing: -0.5 }}>{brand}</Txt>
         <Button label="Settings" icon="settings" iconOnly tone="muted" testID="open-settings" onPress={onSettings} />
         <Button label="New chat" icon="plus" iconOnly tone="accent" kind="soft" testID="new-chat" onPress={onNewChat} />
       </View>

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Glyph OS",
     "slug": "glyph-os",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "platforms": ["ios", "android", "web"],
     "web": { "bundler": "metro", "output": "single", "favicon": "./desktop/icons/icon.png" }
   }

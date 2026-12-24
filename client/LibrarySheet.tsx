@@ -10,6 +10,7 @@ type Props = {
   narrow: boolean
   onClose(): void
   selection?: ToolRequest
+  onPlay(id: string, file: ProjectFile): void
   onUse(value: ToolRequest): void
 }
 type Tool = LibraryInfo['tools'][number]
@@ -19,7 +20,7 @@ const reason = (failure: unknown, fallback: string) => failure instanceof Error 
 const accepts = (tool: Tool, name: string) => tool.extensions.some((extension) => name.toLowerCase().endsWith(extension))
 const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
 
-export function LibrarySheet({ client, narrow, onClose, selection, onUse }: Props) {
+export function LibrarySheet({ client, narrow, onClose, selection, onUse, onPlay }: Props) {
   const colors = useColors()
   const [info, setInfo] = useState<LibraryInfo>()
   const [toolId, setToolId] = useState(selection?.tool)
@@ -142,6 +143,8 @@ export function LibrarySheet({ client, narrow, onClose, selection, onUse }: Prop
                   {blocked ? <Txt size={12} tone="muted">{blocked}</Txt> : null}
                 </View>
               </Pressable>
+              {file.revision && /\.(mp4|mov|webm|m4v)$/i.test(file.name)
+                ? <Button label="Play" tone="accent" testID={'play-' + file.name} onPress={() => onPlay(info.id, file)} /> : null}
               <Button label={`Show ${file.name} in Finder`} testID={`library-reveal-${file.name}`} disabled={!ready} onPress={() => void reveal(info.id, file.name)}>
                 <Txt size={13} tone="muted">Show</Txt>
               </Button>

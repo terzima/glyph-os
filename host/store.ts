@@ -216,6 +216,13 @@ export class Store {
         if (providerFor(command.model)) {
           const state = this.snapshot()
           const agent = state.agents.find(a => a.id === thread.agentId)
+          const selected = command.action
+          if (selected?.baseline && !state.messages.some(message => {
+            const a = message.result?.artifact
+            return message.threadId === thread.id && a && selected.tool === 'cut' &&
+              a.library === selected.library && a.name === selected.baseline!.name && a.revision === selected.baseline!.revision &&
+              a.edits === selected.baseline!.edits && JSON.stringify(a.sources) === JSON.stringify(selected.files)
+          })) throw new CommandError(409, 'Choose a draft from this conversation.')
           if (agent?.profile?.error) throw new CommandError(409, agent.profile.error)
           prompt = livePrompt(command.model, command.text, agent, thread, state.messages, command.history)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
@@ -281,6 +288,15 @@ export class Store {
           this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         }
         return { threadId: command.threadId }
+      case 'addAgent': {
+        if (!this.profiles) throw new CommandError(400, 'Profiles unavailable')
+        if (this.snapshot().agents.some(agent => agent.name.toLowerCase() === command.name.toLowerCase())) {
+          throw new CommandError(409, 'An agent already has this name.')
+        }
+        const agent = this.profiles.create(command.name, command.role)
+        this.db.prepare('INSERT INTO agents(id,name,role,avatar) VALUES (?,?,?,?)').run(agent.id, agent.name, agent.role, agent.avatar)
+        return { threadId: this.addThread(agent.name, 'dm', agent.id, models[0], null) }
+      }
       case 'profile':
       case 'avatar':
         if (this.profiles) {
@@ -383,6 +399,8 @@ function parse(input: unknown): Command {
       return { id: id('id'), type, action, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
+    case 'addAgent':
+      return { id: id('id'), type, name: filled('name', 60).trim(), role: filled('role', 100).trim() }
     case 'profile':
       if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')
       return { id: id('id'), type, agentId: id('agentId'), name: filled('name',60), role: filled('role',100),

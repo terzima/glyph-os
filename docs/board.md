@@ -1,13 +1,9 @@
 # Work board
 
-## M4 · First local tools
+## M4 · Local workspace and revisions
 
-[Try the Mac app](../README.md#try-the-mac-prototype). Any chat can read selected documents or produce a first video cut from a shared folder. The host controls tool execution. The owner selects inputs once per request. Ordinary sends have optional context review.
+[Try the Mac app](../README.md#try-the-mac-prototype). Create a portable agent, start a project, edit Markdown, make a cut from Library, review it at a timestamp and prepare a new version. Direct is the default live route. The optional local Paseo service handles individual turns.
 
-- Next acceptance is one real edit. Check Finder import and drop, folder choice on a mounted drive, a live model’s edit decisions, speech timing and the exported MP4. The synthetic journey cannot establish editorial quality.
-- Keep the original Paperclip and OpenClaw setups. Compare first-cut quality and owner effort before adding review surfaces. No remote access, visual analysis, background delegation or automatic publishing.
-
-## Later
-
-1. **M4** — project-scoped agent actions, approved artifacts, delegation and reversible knowledge.
-2. **M5** — authenticated remote access and physical iPhone, iPad and Android acceptance. Add specialist workspaces in order of actual use.
+- Verified with synthetic inputs and scripted replies. Check actual footage, speech timing, visible Mac playback, model quality and effort on the first real edit. No visual analysis or publishing.
+- Next, preserve explicit decisions and approved versions across tasks. Require evidence of permissions, cancellation and recovery before enabling delegated work.
+- M5 covers authenticated remote access and physical iPhone, iPad and Android acceptance. Mobile exports alone do not establish support.

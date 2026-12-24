@@ -154,19 +154,31 @@ export class Profiles {
   }
 
   // Seeds only when the folder is absent. A partial folder belongs to the owner and is reported, not repaired.
-  private ensure(seed: Agent) {
-    if (!Object.hasOwn(defaults, seed.id)) throw new ProfileError(404, 'This agent has no profile')
+  create(name: string, role: string): Agent {
+    const fields = valid({ name, role, avatar: '✨' }, 400)
+    const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 45).replace(/^-|-$/g, '') || 'agent'
+    const seed = { id: base + '-' + randomUUID().slice(0, 8), ...fields }
+    this.ensure(seed, true)
+    return seed
+  }
+
+  private ensure(seed: Agent, creating = false) {
+    if (!slug.test(seed.id)) throw new ProfileError(404, 'This agent has no profile')
     if (!isDirectory(this.root)) mkdirSync(this.root, { recursive: true, mode: 0o700 })
     const folder = join(this.root, seed.id)
-    if (isDirectory(folder)) return
-    const { instructions, skill } = defaults[seed.id as keyof typeof defaults]
+    if (isDirectory(folder)) {
+      if (creating) throw new ProfileError(409, 'This agent folder already exists')
+      return
+    }
+    if (!creating && !Object.hasOwn(defaults, seed.id)) throw new ProfileError(409, 'Restore this agent’s folder before continuing')
+    const { instructions, skill } = creating ? { instructions: common.trim(), skill: undefined } : defaults[seed.id as keyof typeof defaults]
     const stage = temporary(this.root)
     try {
-      mkdirSync(join(stage, 'skills', skill.id), { recursive: true, mode: 0o700 })
-      mkdirSync(join(stage, 'automations'), { mode: 0o700 })
+      if (skill) mkdirSync(join(stage, 'skills', skill.id), { recursive: true, mode: 0o700 })
+      mkdirSync(join(stage, 'automations'), { recursive: true, mode: 0o700 })
       write(join(stage, 'AGENTS.md'), instructions)
       write(join(stage, 'agent.json'), `${JSON.stringify(valid(seed, 409), null, 2)}\n`)
-      write(join(stage, 'skills', skill.id, 'SKILL.md'), skill.text)
+      if (skill) write(join(stage, 'skills', skill.id, 'SKILL.md'), skill.text)
       renameSync(stage, folder)
       sync(this.root)
     } finally {

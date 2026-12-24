@@ -1,10 +1,11 @@
+import { runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
 import { FileError } from './files.ts'
 import { SpeechError } from './transcribe.ts'
 import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { modelId, providerFor, type TurnResult } from '../contracts/index.ts'
+import { viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
 import { runChat } from './cli.ts'
 import { FakeProvider, type Evidence, type Provider, type RunInput } from './provider.ts'
 
@@ -48,14 +49,20 @@ export class Runtime implements Provider {
       turn.evidence = { state: 'failed', error: 'Live chat requires the installed Mac app and a confirmed request.' }
       return
     }
-    const ask = (extra = '') => runChat(provider, input.prompt! + (extra ? '\n\n' + extra : ''), turn.controller.signal, modelId(input.model))
+    const ask = async (extra = '') => {
+      const prompt = input.prompt! + (extra ? '\n\n' + extra : '')
+      const model = modelId(input.model)
+      if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model)
+      if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
+      return runPaseo(id, provider, model, prompt, turn.controller.signal)
+    }
     const reply = input.action ? runTool(this.library, input.action, turn.controller.signal,
       text => { turn.evidence = { state: 'running', text } }, ask) : ask()
     void reply.then(({ text, ...result }) => {
       if (provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }
     }, error => {
-      turn.evidence = { state: 'failed', error: error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
+      turn.evidence = { state: 'failed', error: error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
     })
   }
 

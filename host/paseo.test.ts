@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { PaseoError, paseoReady, runPaseo } from './paseo.ts'
+
+// A stand-in for the SDK root. The real SDK, daemon and CLIs are exercised by a separate disposable fixture.
+const sdk = `
+import { appendFileSync, readFileSync } from 'node:fs'
+const file = name => new URL('../../../../' + name, import.meta.url)
+const log = (call, value) => appendFileSync(file('calls.jsonl'), JSON.stringify({ call, value }) + '\\n')
+export function createPaseoClient(config) {
+  const plan = JSON.parse(readFileSync(file('plan.json'), 'utf8'))
+  let status = 'idle', listener
+  const agent = {
+    timeline: { subscribe(handler) { listener = handler; log('subscribe'); return { ready: Promise.resolve() } } },
+    async send(text) {
+      log('send', text)
+      for (const event of plan.events ?? []) listener({ event })
+      if (plan.drop) status = 'disconnected'
+    },
+    async waitForFinish() { return plan.finish },
+    async archive() { log('archive agent') },
+  }
+  return {
+    async connect() { log('connect', config); if (plan.refuse) throw new Error('secret detail'); status = 'connected' },
+    async close() { log('close'); status = 'disposed' },
+    getConnectionState: () => ({ status }),
+    config: { get: async () => ({ config: { tools: { enabled: plan.tools ?? false } } }) },
+    agents: { ref: () => agent },
+    workspaces: {
+      async create(options) {
+        log('workspace', options)
+        return { agents: { async create(options) { log('agent', options); return agent } } }
+      },
+      async archive(id, options) { log('archive workspace', { id, options }); if (plan.stuck) throw new Error('gone'); return { archivedAt: 'now' } },
+    },
+  }
+}
+`
+type Plan = { events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
+const usage = { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3, totalCostUsd: 0.25 }
+const done = { events: [{ type: 'turn_completed', usage }], finish: { status: 'idle', lastMessage: 'Hello' } }
+const idle = new AbortController().signal
+
+// Node caches the imported SDK per path, so each case gets its own HOME.
+function setup(t: TestContext, plan: Plan, connection: unknown = { port: 6767, password: 'synthetic' }, version = '0.22.4') {
+  const home = mkdtempSync(join(tmpdir(), 'glyph-paseo-'))
+  const root = join(home, '.local/share/glyph-os/paseo')
+  const client = join(root, 'node_modules/@getpaseo/client')
+  mkdirSync(join(client, 'dist'), { recursive: true })
+  writeFileSync(join(client, 'package.json'), JSON.stringify({ name: '@getpaseo/client', version, type: 'module', exports: { '.': { default: './dist/index.js' } } }))
+  writeFileSync(join(client, 'dist/index.js'), sdk)
+  writeFileSync(join(root, 'connection.json'), JSON.stringify(connection))
+  // The stand-in resolves these from its own real path.
+  writeFileSync(join(root, 'plan.json'), JSON.stringify(plan))
+  writeFileSync(join(root, 'calls.jsonl'), '')
+  const saved = process.env.HOME
+  process.env.HOME = home
+  t.after(() => {
+    process.env.HOME = saved
+    rmSync(home, { recursive: true, force: true })
+  })
+  return () => readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { call: string; value: any })
+}
+const names = (calls: { call: string }[]) => calls.map(({ call }) => call)
+
+test('ready only with the pinned SDK, a loopback password and agent tools off', async t => {
+  const cases: [string, Plan, unknown, string | undefined, boolean][] = [
+    ['ready', {}, undefined, undefined, true],
+    ['refused', { refuse: true }, undefined, undefined, false],
+    ['tools on', { tools: true }, undefined, undefined, false],
+    ['no password', {}, { port: 6767 }, undefined, false],
+    ['bad port', {}, { port: '6767', password: 'synthetic' }, undefined, false],
+    ['other version', {}, undefined, '0.22.5', false],
+  ]
+  for (const [name, plan, connection, version, expected] of cases) {
+    await t.test(name, async t => {
+      const calls = setup(t, plan, connection, version)
+      assert.equal(await paseoReady(), expected)
+      assert.ok(!names(calls()).some(call => ['workspace', 'agent', 'send'].includes(call)))
+    })
+  }
+})
+
+test('sends the exact prompt once and returns only what Paseo reports', async t => {
+  const prompt = 'Role\n\nCurrent request\n“Shorten” <this>'
+  await t.test('codex', async t => {
+    const calls = setup(t, done)
+    assert.deepEqual(await runPaseo('run-1', 'codex', 'gpt-test', prompt, idle),
+      { text: 'Hello', inputTokens: 20, cachedInputTokens: 5, outputTokens: 3, apiUsd: 0.25 })
+    const log = calls()
+    assert.deepEqual(names(log), ['connect', 'workspace', 'agent', 'subscribe', 'send', 'archive agent', 'archive workspace', 'close'])
+    assert.equal(log[0].value.url, 'ws://127.0.0.1:6767/ws')
+    assert.deepEqual(log[0].value.reconnect, { enabled: false })
+    assert.deepEqual(log[1].value.source, { kind: 'managed_directory' })
+    assert.equal(log[1].value.agent, undefined)
+    const { config, prompt: early } = log[2].value
+    assert.equal(early, undefined)
+    assert.equal(config.provider, 'codex/gpt-test')
+    assert.equal(config.options.sandbox_mode, 'read-only')
+    assert.deepEqual(config.toolPolicy, { preapproved: [], unmatched: 'deny' })
+    assert.equal(log[4].value, prompt)
+  })
+  await t.test('claude leaves its incomplete input count out', async t => {
+    const calls = setup(t, done)
+    assert.deepEqual(await runPaseo('run-1', 'claude', 'claude-test', prompt, idle),
+      { text: 'Hello', cachedInputTokens: 5, outputTokens: 3, apiUsd: 0.25 })
+    assert.equal(calls()[2].value.config.options.extraArgs.tools, '')
+  })
+})
+
+test('anything but a completed turn is an error, stopped without a second send', async t => {
+  const finish = { status: 'idle', lastMessage: 'partial' }
+  const cases: [string, Plan, RegExp][] = [
+    ['canceled', { events: [{ type: 'turn_canceled' }], finish }, /canceled/],
+    ['failed', { events: [{ type: 'turn_failed', error: 'secret detail' }], finish }, /did not complete/],
+    ['permission', { events: [{ type: 'permission_requested' }, ...done.events], finish }, /did not grant/],
+    ['tool', { events: [{ type: 'timeline', item: { type: 'tool_call' } }, ...done.events], finish }, /tool/],
+    ['more to come', { events: [{ type: 'turn_completed', nextTurnPending: true }], finish }, /completed reply/],
+    ['not idle', { ...done, finish: { status: 'permission', lastMessage: 'partial' } }, /completed reply/],
+    ['empty', { ...done, finish: { status: 'idle', lastMessage: ' ' } }, /completed reply/],
+  ]
+  for (const [name, plan, message] of cases) {
+    await t.test(name, async t => {
+      const calls = setup(t, plan)
+      await assert.rejects(runPaseo('run-1', 'codex', 'gpt-test', 'Hi', idle), (error: unknown) =>
+        error instanceof PaseoError && message.test(error.message) && !/secret|not confirm/.test(error.message))
+      assert.equal(names(calls()).filter(call => call === 'send').length, 1)
+      assert.equal(names(calls()).at(-2), 'archive workspace')
+    })
+  }
+})
+
+test('stopping archives the run and says when that is unconfirmed', async t => {
+  for (const stuck of [false, true]) {
+    await t.test(stuck ? 'unconfirmed' : 'confirmed', async t => {
+      const calls = setup(t, { stuck })
+      const stop = new AbortController()
+      const reply = runPaseo('run-1', 'codex', 'gpt-test', 'Hi', stop.signal)
+      const settled = assert.rejects(reply, (error: unknown) => stuck
+        ? error instanceof PaseoError && /did not confirm that the run stopped/.test(error.message)
+        : error === stop.signal.reason)
+      while (!names(calls()).includes('send')) await sleep(5)
+      stop.abort()
+      await settled
+      assert.ok(names(calls()).includes('archive agent'))
+    })
+  }
+})
+
+test('a lost connection fails the turn and reconnects only to clean up', async t => {
+  const calls = setup(t, { drop: true })
+  await assert.rejects(runPaseo('run-1', 'codex', 'gpt-test', 'Hi', idle), /connection to Paseo was lost/)
+  assert.deepEqual(names(calls()).slice(4), ['send', 'connect', 'archive agent', 'archive workspace', 'close', 'close'])
+})

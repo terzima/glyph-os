@@ -1,3 +1,5 @@
+import { Playback } from './playback.ts'
+import { paseoReady } from './paseo.ts'
 import { Library } from './library.ts'
 import { tools } from './tools.ts'
 import { homedir } from 'node:os'
@@ -26,6 +28,7 @@ const webRoot = realpathSync(webDist)
 
 const projectsRoot = personal(dataDirectory) ? join(homedir(), 'Glyph OS', 'Projects') : join(dataDirectory, 'projects')
 const library = new Library(dataDirectory, personal(dataDirectory))
+const playback = new Playback(library)
 const files = new ProjectFiles(projectsRoot)
 const MAX_BODY = 1024 * 1024
 const mime: Record<string, string> = {
@@ -97,6 +100,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   }
   const method = {
     '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/paseo': 'GET', '/api/library/play': 'POST',
     '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
     '/api/files': 'GET', '/api/import': 'POST', '/api/inspect': 'POST',
   }[path]
@@ -105,11 +109,13 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
   }
+  if (path === '/api/paseo') return json(response, 200, { ready: personal(dataDirectory) && await paseoReady() })
   if (path.startsWith('/api/library')) {
     const params = new URL(request.url!, origin).searchParams
     const id = params.get('id') ?? ''
     const name = params.get('name') ?? ''
     try {
+      if (path === '/api/library/play') return json(response, 200, { url: await playback.issue(id, name, params.get('revision') ?? '') })
       if (path === '/api/library') return json(response, 200, { ...await library.info(), tools: tools() })
       if (path === '/api/library/import') {
         request.setTimeout(600000)
@@ -222,6 +228,7 @@ const server = createServer(async (request, response) => {
       return json(response, 403, { error: 'Forbidden' })
     }
     const path = (request.url ?? '/').split('?')[0]
+    if (path.startsWith('/play/')) return await playback.serve(request, response, path)
     await (path.startsWith('/api/') ? api : asset)(request, response, path)
   } catch (error) {
     if (request.destroyed && !request.complete) return

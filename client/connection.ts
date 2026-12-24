@@ -345,6 +345,16 @@ export class GlyphClient {
     this.update({ drafts })
   }
 
+  async paseoReady() {
+    return (await this.request('/api/paseo') as { ready: boolean }).ready
+  }
+
+  async playback(id: string, name: string, revision: string) {
+    const result = await this.request('/api/library/play?' + new URLSearchParams({ id, name, revision }),
+      { method: 'POST' }) as { url: string }
+    return this.host.baseUrl + result.url
+  }
+
   library() {
     return this.request('/api/library') as Promise<LibraryInfo>
   }
