@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { FileError } from './files.ts'
 import type { Library } from './library.ts'
 
-type Grant = { id: string; name: string; revision: string; expires: number }
+type Grant = { id: string; name: string; revision: string; expires: number; active?: () => boolean }
 
 const GRANT_MS = 2 * 60 * 60_000
 const MAX_GRANTS = 100
@@ -27,7 +27,7 @@ export class Playback {
   }
 
   /** The path is a credential for this file revision only. The oldest link gives way when too many are open. */
-  async issue(id: string, name: string, revision: string): Promise<string> {
+  async issue(id: string, name: string, revision: string, active?: () => boolean): Promise<string> {
     if (!Object.hasOwn(videoTypes, extname(name).toLowerCase())) {
       throw new FileError(415, 'Only MP4, MOV, M4V and WebM videos can be played')
     }
@@ -42,7 +42,7 @@ export class Playback {
       if (grant.expires <= now || this.grants.size >= MAX_GRANTS) this.grants.delete(key)
     }
     const key = randomBytes(32).toString('base64url')
-    this.grants.set(key, { id, name, revision, expires: now + GRANT_MS })
+    this.grants.set(key, { id, name, revision, active, expires: now + GRANT_MS })
     return `/play/${key}`
   }
 
@@ -102,6 +102,10 @@ export class Playback {
   }
 
   private async verify(file: FileHandle, key: string, grant: Grant): Promise<number> {
+    if (grant.active && !grant.active()) {
+      this.grants.delete(key)
+      throw new FileError(404, 'This pairing ended.')
+    }
     const stat = await file.stat({ bigint: true })
     // Must match the revision ProjectFiles lists.
     if (!stat.isFile() || `${stat.ino}-${stat.size}-${stat.mtimeNs}` !== grant.revision) {

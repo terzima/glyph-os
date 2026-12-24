@@ -2,10 +2,9 @@
 import { AppState } from 'react-native'
 import type { Host, KeyValueStore } from './connection'
 
-/** Phones have no authenticated route to a host yet, so the app says so instead of guessing an address. */
 export const host: Host | null = null
 
-// Memory only. Add device storage together with a real phone connection.
+// Drafts and pending actions never move between paired hosts.
 const memory = new Map<string, string>()
 export const store: KeyValueStore = {
   keys: () => [...memory.keys()],

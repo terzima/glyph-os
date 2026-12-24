@@ -2,7 +2,7 @@
 
 A personal workspace where people can message their agents, turn selected conversations into projects and review the work together. The measure of progress is how much attention a finished result requires from its owner, at a quality they accept.
 
-**Local prototype in development.** The Mac app starts in demo mode. Select a connection to send live messages. No remote deployment. This repository is private. No distribution license has been selected.
+**Local prototype in development.** The Mac app starts in demo mode. Select a connection to send live messages. Private phone access is opt-in. This repository is private. No distribution license has been selected.
 
 - [Product contract](PRODUCT.md) defines the experience and what can wait.
 - [Architecture](docs/architecture.md) maps ownership, dependencies, recovery and workspace compatibility.
@@ -26,6 +26,17 @@ Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/
 8. Drafts require FFmpeg and FFprobe in a Homebrew bin folder. Optional local faster-whisper uses `~/.local/share/glyph-os/speech/env/bin/python` and `~/.local/share/glyph-os/speech/model` (a local model directory). Recognition covers up to the first 15 minutes per clip. Check timings. Give explicit times for silent footage. Use **Review draft** to watch the new MP4. Choose **Comment here** at the issue, add a note and choose **Prepare revision**. Check the message and send to make a separate cut from the original inputs. **Show in Finder** also works for external playback. Keep its JSON edit list and any generated SRT subtitles with the originals.
 
 **Model & usage** totals completed live replies in the current thread. One project per deliverable keeps its costs together. Estimates are stored at reply time. Claude supplies an estimate when available. For supported Codex models we apply [standard API text rates](https://developers.openai.com/api/docs/pricing/) dated 2026-12-23 to measured tokens using the reported model or the selected ID. Unknown prices are excluded with coverage shown. These figures exclude external work and are not a bill.
+
+### Connect a phone
+
+1. Keep the Mac awake with Glyph running. Connect both devices to the same trusted [Tailscale network](https://tailscale.com/kb/1312/serve). Private HTTPS must already be available and port 9443 unused. No public Funnel is required.
+2. In Mac **Settings → Phone access**, choose **Enable and pair**. Scan the QR code with your phone camera and tap **Connect** in the browser. An installed native client accepts the full link instead. Each link expires after two minutes or one use. Creating a new link replaces the previous invitation.
+3. Open an agent from Chats. Both devices work against the same host. Sign-ins, choosing the Library folder and Finder stay on the Mac. Use the browser for phone uploads. Unsynced phone edits and sends are memory-only. Wait for confirmation before closing.
+4. Use **Turn off and revoke all** on the Mac to end all phone access, including outstanding invitations. Quitting Glyph also ends it. Disconnecting from a phone while offline clears that device’s saved access only. Already dispatched work can finish.
+
+Treat the link like a password. A paired device acts as the owner and can read private history, change agents, use tools and incur provider charges. Pair only your own devices. Browser sessions last for that tab. Native credentials use device storage. Access is temporary and requires a new pairing after Mac host restart.
+
+Native development uses Expo. With the appropriate local SDK and signing setup, run `npx expo run:ios --device` or `npx expo run:android --device` in a development checkout. Generated projects and exported bundles alone do not install the app.
 
 ### Bring an agent from another workspace
 
@@ -54,7 +65,7 @@ Google users should select a personal account. The [quota check](https://antigra
 
 Closing the window keeps the host running. Quit with Command-Q. Reopen from the Dock to restore a hidden window. Data is local to `~/Library/Application Support/local.glyph.os`. The saved port preserves browser drafts and settings. If it stays busy, quit the conflicting process and reopen. For a separate trial use `GLYPH_TEST_DATA` with a new absolute directory when invoking the executable directly. Avoid editing the same draft on multiple clients. The last saved edit wins.
 
-Before upgrading an existing database Glyph saves a local `glyph.sqlite.v<old-version>-*.backup` in the data folder. It contains private conversations. Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. The mobile export has no authenticated connection yet.
+Before upgrading an existing database Glyph saves a local `glyph.sqlite.v<old-version>-*.backup` in the data folder. It contains private conversations. Before an upgrade, quit and copy the entire data folder and previous app together. Roll back by quitting and restoring the matching pair. Keep the newer data intact separately. A database from a newer schema is rejected. Phone pairings expire when the host exits.
 
 ## Repository map
 
@@ -73,7 +84,7 @@ Give a new workspace one feature name across these locations. Keep private helpe
 
 ## Check this checkout
 
-Use Node 26 (tested with 26.14.0) and npm 11.21.3. Run `npm ci --ignore-scripts` from the repository root. `npm run lint` checks strict TypeScript, forbidden imports and cycles. `npm run check` also runs the documentation checks and host tests. `npm run test:journey` exports the web client and runs isolated browser scenarios with an installed Google Chrome. Tests must use temporary data, separate from the Mac app.
+Run `npm test` for the full local host and browser checks. Use Node 26 (tested with 26.14.0) and npm 11.21.3. Run `npm ci --ignore-scripts` from the repository root. `npm run lint` checks strict TypeScript, forbidden imports and cycles. `npm run check` also runs the documentation checks and host tests. `npm run test:journey` exports the web client and runs isolated browser scenarios with an installed Google Chrome. Tests must use temporary data, separate from the Mac app.
 
 
 Run `node scripts/check.mjs` with Node 26 from the repository root. It checks local Markdown file links, the README index of guides under `docs/` and the journey register, including nonignored new files. It skips anchors and external URLs. Run `.githooks/pre-commit` for the staged snapshot and Git whitespace checks. For staged source changes the hook also runs lint on the working tree. A clean checkout is the final integration check.

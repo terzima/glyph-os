@@ -382,3 +382,74 @@ test('Import copies only reviewed skills and local tool access survives reload',
   await ui('library-tool-read').waitFor()
   assert.equal(await ui('library-tool-cut').count(), 0)
 })
+
+test('J06: one-time phone pairing, shared chat and revocation through a private proxy', {timeout: 45000}, async t => {
+  const {url, home, state} = await startHost(t, true)
+  const dns = 'glyph.testnet.ts.net'
+  const authority = dns + ':9443'
+  const remote = 'https://' + authority
+  const target = join(home, 'target')
+  await writeFile(join(home, '.local/bin/tailscale'), `#!${process.execPath}
+const fs = require('node:fs')
+const file = ${JSON.stringify(target)}
+const dns = ${JSON.stringify(dns)}
+if (process.argv[2] === 'status') console.log(JSON.stringify({BackendState:'Running',CertDomains:[dns],Self:{DNSName:dns,TailscaleIPs:['127.0.0.1']}}))
+else if (process.argv[3] === 'status') console.log(JSON.stringify(fs.existsSync(file) ? {Foreground:{session:{TCP:{9443:{HTTPS:true}}, Web:{[dns+':9443']:{Handlers:{'/':{Proxy:fs.readFileSync(file,'utf8')}}}}}}} : {}))
+else { fs.writeFileSync(file, process.argv.at(-1)); setInterval(()=>{},1000) }
+`, {mode:0o700})
+  const browser = await chromium.launch({channel:'chrome'})
+  t.after(() => browser.close())
+  const mac = await openClient(browser, url, {width:1280,height:800})
+  await mac.getByTestId('open-settings').click()
+  await mac.getByTestId('phone-start').click()
+  const link = await mac.getByTestId('phone-link').innerText()
+  assert.equal(new URL(link).origin, remote)
+  const address = await readFile(target,'utf8')
+  const {request} = await import('node:http')
+  const proxy = (path, method='GET', headers={}, body=null) => new Promise((resolve,reject) => {
+    const req = request(address + path, {method, headers:{host:authority,...headers}}, res => {
+      const chunks = []
+      res.on('data', b => chunks.push(b))
+      res.on('end', () => resolve({status:res.statusCode, contentType:res.headers['content-type'], body:Buffer.concat(chunks)}))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+  assert.equal((await proxy('/api/state')).status,401)
+  assert.equal((await proxy('/api/state','GET',{origin:'https://wrong.test'})).status,403)
+  const phone = await browser.newPage({viewport:{width:390,height:844}})
+  phone.setDefaultTimeout(8000)
+  await phone.route('**/*', async route => {
+    const r = route.request(), u = new URL(r.url())
+    if (u.origin !== remote) return route.abort()
+    const headers = Object.fromEntries(Object.entries(r.headers()).filter(([k])=>['origin','content-type','authorization'].includes(k)))
+    await route.fulfill(await proxy(u.pathname+u.search,r.method(),headers,r.postDataBuffer()))
+  })
+  await phone.goto(link)
+  await phone.getByTestId('pair-connect').click()
+  await phone.getByTestId('agent-lola').click()
+  assert.equal(new URL(phone.url()).hash,'')
+  assert.equal((await proxy('/api/pair','POST',{},JSON.stringify({code:link.split('#pair=')[1]}))).status,401)
+  await phone.getByTestId('composer').fill('From my phone')
+  await phone.getByTestId('send').click()
+  await phone.getByText('From my phone',{exact:true}).first().waitFor()
+  assert.ok((await state()).messages.some(m=>m.text==='From my phone'))
+  await phone.reload()
+  await phone.getByTestId('agent-lola').waitFor()
+  const headers = {authorization:'Bearer '+await phone.evaluate(()=>sessionStorage.getItem('glyph.pair.token'))}
+  assert.equal((await proxy('/api/phones','DELETE',headers)).status,404)
+  const library = async () => JSON.parse((await proxy('/api/library','GET',headers)).body)
+  const {id, folder} = await library()
+  await writeFile(join(folder, 'test.mp4'), 'synthetic')
+  const {revision} = (await library()).files.find(file => file.name === 'test.mp4')
+  const grant = await proxy('/api/library/play?' + new URLSearchParams({id,name:'test.mp4',revision}),'POST',headers)
+  const path = JSON.parse(grant.body).url
+  assert.equal((await proxy(path)).status,200)
+  assert.equal((await proxy('/api/disconnect','POST',headers)).status,200)
+  assert.equal((await proxy(path)).status,404)
+  assert.equal((await proxy('/api/state','GET',headers)).status,401)
+  await phone.getByTestId('forget').waitFor()
+  assert.equal(await phone.getByTestId('agent-lola').count(),0)
+  await mac.getByTestId('phone-stop').click()
+  await mac.getByTestId('phone-link').waitFor({state:'hidden'})
+})

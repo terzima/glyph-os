@@ -4,9 +4,9 @@
 
 ## One product, explicit owners
 
-One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. The local runtime routes demo labels to a fake provider and live labels to each provider’s CLI. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. An independently managed always-on host is required before remote use. A Linux server does not require a Linux desktop app.
+One independently running Node/TypeScript host owns one business. Keep SQLite local to that host behind a single writer. Persist work before dispatch. The local runtime routes demo labels to a fake provider and live labels to each provider’s CLI. Add a separate process or database service only for a demonstrated need. For the local demo the Mac shell manages host lifetime. A closed window and a full quit are distinct. A paired device can connect while the Mac app runs. Unattended availability after a full quit still needs independent host management. A Linux server does not require a Linux desktop app.
 
-Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Persist pending commands on device before transmission. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
+Keep commands, returned records and errors small and serializable. The same commands serve the UI and later authorized automation. Keep retry identity, draft recovery and model rules in shared TypeScript without UI imports. Desktop persists pending commands before transmission. Paired clients isolate pending commands in memory to avoid carrying them between hosts. Retry with their original scoped ID and reject changes to the associated payload. Reconcile external effects independently.
 
 Try Expo for native mobile and a shared Inbox through React Native Web inside Tauri on Mac. Use desktop-specific controls for rich editing. Put microphone, file and notification access behind narrow platform functions only when needed. Keep an independent fake host for UI tests. No framework types, database handles or provider session objects in workspace contracts.
 
@@ -54,6 +54,12 @@ Keep business configuration, media, personal identities, installed skills and se
 The Mac trial uses ordinary local files. The authenticated host looks up the project from its ID, derives its folder from the immutable creation title and ID, and checks each requested filename. Only the user can import, inspect and insert results. FFprobe receives one open descriptor and a restricted format and protocol list. No shell commands or storage paths come from model output. Reuse established adapters before introducing a new extension protocol.
 
 A separate shared library binds one owner-chosen folder by identity. The client chooses a host-listed tool and ordered file revisions for one send. The host validates the binding, type, count and revisions before preparing context and checks again before model submission and output. Document reading and draft editing use the same run, cancellation, model selection and usage accounting as chat. Only the video tool interprets a constrained edit list and renders local files. The host reports the saved output. A successful render carries no editorial approval. No agent identity is required. These are trusted built-in tools. No arbitrary plugin code loads.
+
+## Paired owner access
+
+Only the authenticated desktop starts a separate loopback listener through a foreground private Tailscale Serve process. The listener checks the expected HTTPS authority and browser origin. A one-use random invitation in the URL fragment is exchanged for a distinct bearer session. Session authority stays in host memory. Only the desktop manages invitations, starts provider sign-in and opens Mac dialogs. No second database or device sync protocol.
+
+Remote video links are separate from desktop links. Each read checks that the issuing session is still active. Revocation blocks subsequent requests. It cannot recall bytes already delivered or cancel accepted commands. Phone access is single-owner. Team roles and isolation between businesses remain out of scope.
 
 ## Execution and recovery
 

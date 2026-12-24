@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Pressable, View } from 'react-native'
 import type { LibraryInfo, ProjectFile, ToolRequest } from '../contracts'
 import type { GlyphClient } from './connection'
+import { host } from './platform'
 import { DropZone } from './DropZone'
 import { Button, Sheet, Txt, useColors } from './ui'
 
@@ -104,8 +105,8 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
       <View style={{ gap: 4 }}>
         {info?.folder ? <Txt selectable size={13} tone="muted" testID="library-folder">{info.folder}</Txt> : null}
         <View style={row}>
-          <Button kind="soft" label="Choose folder" testID="library-choose" disabled={Boolean(busy)} onPress={() => void chooseFolder()} />
-          <Button label="Show in Finder" testID="library-reveal" disabled={!ready} onPress={() => { if (info) void reveal(info.id) }} />
+          {host && <><Button kind="soft" label="Choose folder" testID="library-choose" disabled={Boolean(busy)} onPress={() => void chooseFolder()} />
+          <Button label="Show in Finder" testID="library-reveal" disabled={!ready} onPress={() => { if (info) void reveal(info.id) }} /></>}
           <Button label="Refresh" tone="muted" testID="library-refresh" disabled={Boolean(busy)} onPress={() => void refresh()} />
         </View>
       </View>
@@ -146,9 +147,9 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, onUs
               </Pressable>
               {file.revision && /\.(mp4|mov|webm|m4v)$/i.test(file.name)
                 ? <Button label="Play" tone="accent" testID={'play-' + file.name} onPress={() => onPlay(info.id, file)} /> : null}
-              <Button label={`Show ${file.name} in Finder`} testID={`library-reveal-${file.name}`} disabled={!ready} onPress={() => void reveal(info.id, file.name)}>
+              {host && <Button label={`Show ${file.name} in Finder`} testID={`library-reveal-${file.name}`} disabled={!ready} onPress={() => void reveal(info.id, file.name)}>
                 <Txt size={13} tone="muted">Show</Txt>
-              </Button>
+              </Button>}
             </View>
           })}
         </View> : <Txt testID="library-empty" tone="muted">No files in this folder yet.</Txt>}

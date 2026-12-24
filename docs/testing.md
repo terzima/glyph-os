@@ -1,6 +1,6 @@
 # Testing plan and protected journeys
 
-**Coverage register.** The local prototype exercises parts of J01 and J02 through host tests and a two-client journey and a CLI handoff journey. J03–J08 are planned. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
+**Coverage register.** Host and browser checks cover parts of J01, J02, J05, J06 and J07. J03, J04 and J08 remain planned. The phone journey runs real host APIs with a synthetic Tailscale process and browser proxy. Real TLS, OS permissions, native playback, backgrounding and wake recovery need physical devices. When tests exist, bind each ID to executable cases and require CI to reject missing, skipped or duplicate mappings. Keep one source for status in the [board](board.md).
 
 | ID | User promise and stimulus | Required evidence |
 | --- | --- | --- |

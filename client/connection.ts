@@ -399,9 +399,17 @@ export class GlyphClient {
     return this.request('/api/login', { method: 'POST', body: JSON.stringify(provider) })
   }
 
+  phones(method: 'GET' | 'POST' | 'DELETE') {
+    return this.request('/api/phones', { method }) as Promise<{ enabled: boolean; paired: number; link?: string; expires?: number }>
+  }
+
+  disconnect() {
+    return this.request('/api/disconnect', { method: 'POST' })
+  }
+
   private async request(path: string, init: { method?: string; body?: string | Blob } = {}): Promise<unknown> {
     const abort = new AbortController()
-    const timeout = path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
+    const timeout = path === '/api/phones' ? 35000 : path.startsWith('/api/library/') ? 600000 : path.startsWith('/api/import?') ? 120000
       : path.startsWith('/api/inspect?') || path === '/api/accounts' ? 32000 : REQUEST_TIMEOUT
     const timer = setTimeout(() => abort.abort(), timeout)
     try {

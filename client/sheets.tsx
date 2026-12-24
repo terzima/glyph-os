@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
+import { host } from './platform'
+import { PhoneAccess } from './PhoneAccess'
 import { ImportAgent } from './ImportAgent'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
 
@@ -83,7 +85,7 @@ function Connections({ client, onPick, model }: { client: GlyphClient; onPick?(m
       }
       return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingLeft: 12 }}>
         <View style={{ flex: 1 }}><Txt weight="500">{name}</Txt><Txt size={13} tone="muted">{detail}</Txt></View>
-        {status === 'signed-out' || status === 'unsupported'
+        {!host && status === 'signed-out' ? <Txt size={12}>Sign in on the Mac</Txt> : host && (status === 'signed-out' || status === 'unsupported')
           ? <Button label="Sign in" kind="soft" testID={'login-' + id} disabled={busy} onPress={() => login(id)} /> : null}
       </View>
     })}
@@ -142,8 +144,8 @@ export function ModelSheet({ client, model, onPick, messages, ...sheet }: SheetP
   )
 }
 
-export function SettingsSheet({ brand, onBrand, onCreated, client, theme, agents, onTheme, onAvatar, ...sheet }: SheetProps & {
-  brand: string; onBrand(name: string): void; onCreated(threadId: string): void
+export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, theme, agents, onTheme, onAvatar, ...sheet }: SheetProps & {
+  disconnect?: () => void; brand: string; onBrand(name: string): void; onCreated(threadId: string): void
   client: GlyphClient; theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void; onAvatar(agentId: string): void
 }) {
   const colors = useColors()
@@ -176,6 +178,7 @@ export function SettingsSheet({ brand, onBrand, onCreated, client, theme, agents
   </Sheet>
   return (
     <Sheet title="Settings" testID="settings-sheet" tall {...sheet}>
+      {disconnect ? <Button label="Disconnect this device" testID="phone-disconnect" onPress={disconnect} /> : <PhoneAccess client={client} />}
       <Txt weight="600">Workspace name on this device</Txt>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <TextInput style={[field,{flex:1}]} aria-label="Workspace name" testID="brand" value={title} maxLength={40} onChangeText={setTitle} />

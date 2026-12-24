@@ -1,3 +1,7 @@
+import { Pair, forget, restore } from './Pair'
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+import { KeyboardAvoidingView, Platform } from 'react-native'
+import type { Host } from './connection'
 import { ReviewSheet } from './ReviewSheet'
 import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
@@ -18,9 +22,24 @@ const NARROW = 760
 const LAYOUT = 'glyph.layout'
 const THEME = 'glyph.theme'
 
-const client = host ? new GlyphClient(host, store, newId) : null
+function paired(remote: Host) {
+  // Never replay an earlier pairing’s pending actions into a different workspace.
+  const data = new Map<string,string>()
+  return new GlyphClient(remote, {
+    keys: () => [...data.keys()], get: k => data.get(k) ?? null,
+    set: (k,v) => data.set(k,v), remove: k => data.delete(k),
+  }, newId)
+}
 
 export default function App() {
+  const [client, connect] = useState<GlyphClient | null | undefined>(() => host ? new GlyphClient(host, store, newId) : undefined)
+  useEffect(() => { if (!host) void restore().then(saved => connect(saved && paired(saved))) }, [])
+  const disconnect = async () => {
+    if (host) return
+    void client?.disconnect().catch(() => {})
+    await forget().catch(() => {})
+    connect(null)
+  }
   const [theme, setTheme] = useState<ThemeName>(() => (store.get(THEME) === 'light' ? 'light' : 'dark'))
   const colors = themes[theme]
   useEffect(() => applyTheme(colors.base, theme === 'dark'), [colors, theme])
@@ -30,11 +49,14 @@ export default function App() {
   }
   return (
     <ThemeContext.Provider value={colors}>
-      <View style={{ flex: 1, backgroundColor: colors.base }}>
-        {client
-          ? <Connected client={client} theme={theme} onTheme={changeTheme} />
-          : <Splash title="Not connected">This phone build is a preview. Connecting it to your Glyph host isn’t available yet.</Splash>}
-      </View>
+      <SafeAreaProvider style={{ backgroundColor: colors.base }}>
+        <SafeAreaView style={{ flex: 1 }}>
+          <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+            {client ? <Connected client={client} theme={theme} onTheme={changeTheme} disconnect={host ? undefined : disconnect} />
+              : client === null ? <Pair onConnect={remote => connect(paired(remote))} /> : <Splash title="Opening Glyph…" />}
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </SafeAreaProvider>
     </ThemeContext.Provider>
   )
 }
@@ -49,7 +71,7 @@ function Splash({ title, children }: { title: string; children?: ReactNode }) {
   )
 }
 
-type WorkspaceProps = { client: GlyphClient; theme: ThemeName; onTheme(theme: ThemeName): void }
+type WorkspaceProps = { disconnect?: () => void; client: GlyphClient; theme: ThemeName; onTheme(theme: ThemeName): void }
 
 function Connected(props: WorkspaceProps) {
   const { client } = props
@@ -63,6 +85,12 @@ function Connected(props: WorkspaceProps) {
     }
   }, [client])
 
+  if (props.disconnect && (state.status === 'unauthorized' || state.status === 'offline')) {
+    return <View style={{flex:1,alignItems:'center',justifyContent:'center',gap:12}}>
+      <Txt>{state.status === 'unauthorized' ? 'Pairing ended.' : 'Can’t reach the Mac. Retrying…'}</Txt>
+      <Button label="Forget this connection" testID="forget" onPress={props.disconnect} />
+    </View>
+  }
   if (state.snapshot) return <Workspace {...props} state={state} />
   if (state.status === 'unauthorized') return <Splash title="Open Glyph from its link">This page needs the private link from your Glyph host. Open it again from there.</Splash>
   if (state.status === 'offline') return <Splash title="Can’t reach Glyph">The host isn’t answering. Trying again…</Splash>
@@ -90,7 +118,7 @@ function readLayout(): Layout {
   }
 }
 
-function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: ClientState }) {
+function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps & { state: ClientState }) {
   const colors = useColors()
   const narrow = useWindowDimensions().width < NARROW
   const { agents, threads, messages } = state.snapshot!
@@ -252,7 +280,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
 
         {state.status === 'offline' || state.status === 'unauthorized' ? (
           <Txt role="status" testID="connection-banner" size={13} tone="accent" style={{ paddingHorizontal: 18, paddingVertical: 8, backgroundColor: colors.soft }}>
-            {state.status === 'offline' ? 'Reconnecting. Drafts and unsent messages are kept on this device.' : 'Access ended. Open Glyph again from its host link. Your drafts are kept.'}
+            {state.status === 'offline' ? (disconnect ? 'Reconnecting. Keep this screen open to retain unsent messages.' : 'Reconnecting. Drafts and unsent messages are kept on this device.') : 'Access ended. Open Glyph again from its host link. Your drafts are kept.'}
           </Txt>
         ) : null}
 
@@ -304,7 +332,7 @@ function Workspace({ client, theme, onTheme, state }: WorkspaceProps & { state: 
           onInsert={insert} />
       ) : null}
       {sheet?.kind === 'settings' ? (
-        <SettingsSheet brand={brand} onBrand={name => { store.set('glyph.brand', name); setBrand(name) }}
+        <SettingsSheet disconnect={disconnect} brand={brand} onBrand={name => { store.set('glyph.brand', name); setBrand(name) }}
           onCreated={id => {
             open(id)
             const agentId = client.getState().snapshot?.threads.find(t => t.id === id)?.agentId

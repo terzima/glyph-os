@@ -136,7 +136,7 @@ export function Sheet({ title, testID, narrow, tall, header, footer, page, onClo
             <Button label="Close" icon="close" iconOnly tone="muted" testID="sheet-close" onPress={onClose} />
           </View>
           {header}
-          <ScrollView key={page} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: tall ? 1 : undefined, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 24, gap: 14 }}>
+          <ScrollView key={page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: tall ? 1 : undefined, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 24, gap: 14 }}>
             {children}
           </ScrollView>
           {footer}

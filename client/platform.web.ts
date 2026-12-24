@@ -22,7 +22,7 @@ function savedToken() {
   }
 }
 
-export const host: Host | null = { baseUrl: '', token: takeTokenFromUrl() ?? savedToken() ?? '' }
+export const host: Host | null = window.location.protocol === 'https:' ? null : { baseUrl: '', token: takeTokenFromUrl() ?? savedToken() ?? '' }
 
 // Pasting a fresh link into an open tab only changes the hash, which does not reload by itself.
 window.addEventListener('hashchange', () => {

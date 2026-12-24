@@ -1,6 +1,6 @@
 {
   "name": "glyph-os",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -9,17 +9,22 @@
   },
   "packageManager": "npm@11.21.3",
   "scripts": {
+    "test": "npm run check && npm run test:journey",
     "check": "node scripts/check.mjs && npm run lint && node --test host/*.test.ts",
     "build:web": "CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 expo export --platform web --output-dir dist/web --clear",
     "build:mac": "npm run build:web && bash desktop/build.sh",
     "test:journey": "npm run build:web && node --test tests/journeys/*.mjs",
-    "lint": "tsc --noEmit && depcruise --config .dependency-cruiser.cjs host client contracts"
+    "lint": "tsc --noEmit && tsc -p tsconfig.host.json && depcruise --config .dependency-cruiser.cjs host client contracts"
   },
   "dependencies": {
     "expo": "58.1.5",
+    "expo-secure-store": "58.0.4",
+    "expo-video": "58.0.14",
+    "qrcode-generator": "2.0.4",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.2",
+    "react-native-safe-area-context": "5.11.1",
     "react-native-web": "0.21.4"
   },
   "devDependencies": {

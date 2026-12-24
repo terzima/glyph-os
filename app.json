@@ -2,7 +2,10 @@
   "expo": {
     "name": "Glyph OS",
     "slug": "glyph-os",
-    "version": "0.6.0",
+    "version": "0.7.0",
+    "ios": { "supportsTablet": true, "bundleIdentifier": "local.glyph.os.mobile" },
+    "android": { "package": "local.glyph.os.mobile" },
+    "plugins": ["expo-secure-store"],
     "platforms": ["ios", "android", "web"],
     "web": { "bundler": "metro", "output": "single", "favicon": "./desktop/icons/icon.png" }
   }

@@ -1,3 +1,5 @@
+import { Phones } from './phones.ts'
+import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
 import { paseoReady } from './paseo.ts'
 import { Library } from './library.ts'
@@ -29,6 +31,9 @@ const webRoot = realpathSync(webDist)
 const projectsRoot = personal(dataDirectory) ? join(homedir(), 'Glyph OS', 'Projects') : join(dataDirectory, 'projects')
 const library = new Library(dataDirectory, personal(dataDirectory))
 const playback = new Playback(library)
+const remotePlayback = new Playback(library)
+const phones = new Phones()
+const phoneHandler = (request: IncomingMessage, response: ServerResponse) => handle(request, response, true)
 const files = new ProjectFiles(projectsRoot)
 const MAX_BODY = 1024 * 1024
 const mime: Record<string, string> = {
@@ -94,9 +99,36 @@ function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
 }
 
-async function api(request: IncomingMessage, response: ServerResponse, path: string) {
-  if (!timingSafeEqual(digest(request.headers.authorization ?? ''), expected)) {
+async function api(request: IncomingMessage, response: ServerResponse, path: string, remote: boolean) {
+  const auth = request.headers.authorization ?? ''
+  if (remote && path === '/api/pair' && request.method === 'POST') {
+    let body = ''
+    for await (const chunk of request) {
+      body += chunk
+      if (body.length > 256) return json(response, 413, {})
+    }
+    let code: unknown
+    try { code = JSON.parse(body)?.code } catch { return json(response, 400, {}) }
+    const token = phones.exchange(code)
+    return token ? json(response, 200, { token }) : json(response, 401, { error: 'Invalid or expired link' })
+  }
+  if (remote ? !phones.authorized(auth) : !timingSafeEqual(digest(auth), expected)) {
     return json(response, 401, { error: 'Not authorized' })
+  }
+  if (remote && path === '/api/disconnect' && request.method === 'POST') {
+    phones.forget(auth)
+    return json(response, 200, {})
+  }
+  if (remote && ['/api/login', '/api/library/choose', '/api/library/reveal'].includes(path)) {
+    return json(response, 403, { error: 'Do this on the Mac.' })
+  }
+  if (!remote && path === '/api/phones') {
+    if (request.method === 'DELETE') phones.stop()
+    else if (request.method === 'POST') {
+      try { return json(response, 200, await phones.invite(startServe, phoneHandler)) }
+      catch { return json(response, 503, { error: 'Could not start private access. Check Tailscale, HTTPS and port 9443 on the Mac.' }) }
+    } else if (request.method !== 'GET') return json(response, 405, {})
+    return json(response, 200, phones.status())
   }
   const method = {
     '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
@@ -115,7 +147,11 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     const id = params.get('id') ?? ''
     const name = params.get('name') ?? ''
     try {
-      if (path === '/api/library/play') return json(response, 200, { url: await playback.issue(id, name, params.get('revision') ?? '') })
+      if (path === '/api/library/play') {
+        const active = remote ? () => phones.authorized(auth) : undefined
+        const url = await (remote ? remotePlayback : playback).issue(id, name, params.get('revision') ?? '', active)
+        return json(response, 200, { url })
+      }
       if (path === '/api/library') return json(response, 200, { ...await library.info(), tools: tools() })
       if (path === '/api/library/import') {
         request.setTimeout(600000)
@@ -186,6 +222,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     if (!personal(dataDirectory) || !providers.includes(id)) return json(response, 403, { error: 'Sign-in unavailable' })
     return await startLogin(id) ? json(response, 200, {}) : json(response, 409, { error: 'Could not open the provider in Terminal.' })
   }
+  if (remote && !phones.authorized(auth)) return json(response, 401, {})
   const reply = await ask({ type: 'command', body })
   json(response, reply.status, reply.body)
 }
@@ -216,7 +253,7 @@ async function asset(request: IncomingMessage, response: ServerResponse, path: s
   response.end(request.method === 'HEAD' ? undefined : found.data)
 }
 
-const server = createServer(async (request, response) => {
+async function handle(request: IncomingMessage, response: ServerResponse, remote: boolean) {
   response.setHeader('Cache-Control', 'no-store')
   response.setHeader('X-Content-Type-Options', 'nosniff')
   response.setHeader('Referrer-Policy', 'no-referrer')
@@ -224,18 +261,21 @@ const server = createServer(async (request, response) => {
   try {
     // The Host check blocks DNS rebinding. Browsers omit Origin on same-origin GET.
     const from = request.headers.origin
-    if (`http://${request.headers.host}` !== origin || (from !== undefined && from !== origin)) {
+    if (remote ? !phones.accepts(request.headers.host, from) : `http://${request.headers.host}` !== origin || (from !== undefined && from !== origin)) {
       return json(response, 403, { error: 'Forbidden' })
     }
     const path = (request.url ?? '/').split('?')[0]
-    if (path.startsWith('/play/')) return await playback.serve(request, response, path)
-    await (path.startsWith('/api/') ? api : asset)(request, response, path)
+    if (path.startsWith('/play/')) return await (remote ? remotePlayback : playback).serve(request, response, path)
+    if (path.startsWith('/api/')) await api(request, response, path, remote)
+    else await asset(request, response, path)
   } catch (error) {
     if (request.destroyed && !request.complete) return
     console.error(error)
     if (!response.headersSent) json(response, 500, { error: 'The host could not complete this request' })
   }
-})
+}
+
+const server = createServer((request, response) => handle(request, response, false))
 let remainingAttempts = 10
 server.on('error', (error: NodeJS.ErrnoException) => {
   if (stopping) return
@@ -261,6 +301,7 @@ server.on('listening', () => {
 function stop() {
   if (stopping) return
   stopping = true
+  phones.stop()
   server.close()
   worker.postMessage({ type: 'close' } satisfies Request)
 }

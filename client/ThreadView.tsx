@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
 import { modelLabel, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
-import { growingInput } from './platform'
+import { host, growingInput } from './platform'
 import { Button, Txt, useColors } from './ui'
 
 export const COLUMN = { width: '100%', maxWidth: 780, alignSelf: 'center' } as const
@@ -67,7 +67,7 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {result?.artifact?.revision ? <Button kind="soft" label="Review draft" testID="review-artifact"
                 onPress={() => onReview(result.artifact!)} /> : null}
-              {result?.artifact ? <Button label="Show in Finder" tone="accent" testID="show-artifact"
+              {host && result?.artifact ? <Button label="Show in Finder" tone="accent" testID="show-artifact"
                 onPress={() => onReveal(result.artifact!.library, result.artifact!.name)} /> : null}
               {action(message)}
             </Bubble>
