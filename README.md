@@ -38,6 +38,14 @@ Treat the link like a password. A paired device acts as the owner and can read p
 
 Native development uses Expo. With the appropriate local SDK and signing setup, run `npx expo run:ios --device` or `npx expo run:android --device` in a development checkout. Generated projects and exported bundles alone do not install the app.
 
+### Shared memory
+
+Open **Memory** in a conversation. Add a note directly or select a reply, trim it and activate the proposal after review. Active preferences and decisions follow the workspace, agent or project you choose, even with chat history off. For a fact, choose **Use in next message**. Only one fact can travel with a message.
+
+**Edit → Earlier versions** lets you reuse old text while keeping the current scope and status. Revoking an entry stops automatic inclusion. History replay stops at an exchange that relied on a now-excluded revision. Existing chats, briefs and copies already sent to providers remain intact. Paired devices have owner access to search entries across scopes, including revoked ones.
+
+Choose a Library folder on the Mac, then use **Memory → Export all versions** to write a new Markdown archive under `Brain/`. It includes proposed and revoked versions too. The host keeps the working records in SQLite. The export is a snapshot with no automatic sync or import.
+
 ### Bring an agent from another workspace
 
 In **Settings → Import agent folder**, choose a trusted directory with a top-level `AGENTS.md`. Review the instructions, name, role and individual skills, then import. Glyph copies only the reviewed instructions, name, role, emoji and selected `skills/<id>/SKILL.md` texts. The original stays in place. Referenced scripts, other settings, automation files and credentials in unrelated fields are skipped. Check the text itself for secrets and unexpected instructions. Every selected skill goes into this agent’s live prompts.

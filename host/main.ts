@@ -1,3 +1,5 @@
+import { exportMemory } from './memory-export.ts'
+import type { Memory } from '../contracts/index.ts'
 import { Phones } from './phones.ts'
 import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
@@ -84,7 +86,7 @@ function startWriter(first: boolean) {
   return writer
 }
 
-function ask(request: { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
+function ask(request: { type:'memory'; query?:string; memoryId?:string } | { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
   const id = ++seq
   return new Promise<Reply>(resolve => {
     pending.set(id, reply => {
@@ -132,6 +134,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   }
   const method = {
     '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
+    '/api/memory/history': 'GET', '/api/memory/search': 'GET', '/api/memory/export': 'POST',
     '/api/paseo': 'GET', '/api/library/play': 'POST',
     '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
     '/api/files': 'GET', '/api/import': 'POST', '/api/inspect': 'POST',
@@ -140,6 +143,26 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   if (request.method !== method) {
     response.setHeader('Allow', method)
     return json(response, 405, { error: 'Method not allowed' })
+  }
+  if (path === '/api/memory/history') {
+    const memoryId = new URL(request.url!, origin).searchParams.get('id')
+    if (!memoryId) return json(response,400,{error:'Choose a memory.'})
+    const reply = await ask({type:'memory',memoryId})
+    return json(response,reply.status,reply.body)
+  }
+  if (path === '/api/memory/search') {
+    const query = new URL(request.url!, origin).searchParams.get('q') ?? ''
+    const reply = await ask({type:'memory', query:query.slice(0,500)})
+    return json(response,reply.status,reply.body)
+  }
+  if (path === '/api/memory/export') {
+    const reply = await ask({type:'memory'})
+    if (reply.status !== 200) return json(response,reply.status,reply.body)
+    try { return json(response,200,{path:await exportMemory(library,reply.body as Memory[])}) }
+    catch (error) {
+      if (error instanceof FileError) return json(response,error.status,{error:error.message})
+      throw error
+    }
   }
   if (path === '/api/paseo') return json(response, 200, { ready: personal(dataDirectory) && await paseoReady() })
   if (path.startsWith('/api/library')) {

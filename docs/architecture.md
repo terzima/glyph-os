@@ -61,6 +61,12 @@ Only the authenticated desktop starts a separate loopback listener through a for
 
 Remote video links are separate from desktop links. Each read checks that the issuing session is still active. Revocation blocks subsequent requests. It cannot recall bytes already delivered or cancel accepted commands. Phone access is single-owner. Team roles and isolation between businesses remain out of scope.
 
+## Reviewed memory
+
+The host appends revisions in SQLite, checks the expected version on writes and indexes current text with FTS5. Reply-derived entries retain a source message ID and start as proposals. Scope controls prompt inclusion. The owner can search all current entries from paired devices. Markdown export includes the full revision history on demand.
+
+Preview and dispatch share the selection rule for active workspace, agent and project preferences and decisions plus one explicitly attached fact. Messages record revision references. Replay stops at an exchange with a reference absent from the new selection. The host rechecks queued references before launch.
+
 ## Execution and recovery
 
 For the Mac trial, the host rebuilds the chat prompt and compares it verbatim at acceptance. Review is optional. A stale send fails. Selected file context is prepared separately on the host. Include the agent’s current instructions and skill text, the project brief, up to six complete live exchanges within 24,000 characters from this thread (same engine and provider by default, no history or cross-connection only on explicit selection), and the new request. Keep the submitted prompt in memory for one immediate delivery attempt. On a lost response, restart or delay beyond ten seconds, recover by original command ID. The writer either returns the committed receipt or reserves the ID against late delivery and the client restores the draft. An independent guard watches the writer connection and stops the live CLI process group if the writer disappears. A queued live request lost on restart is canceled. A launched request without evidence stays unknown until dismissed. Never relaunch it automatically. Token counts come from the CLI when available. Provider defaults and paid extra usage are outside the host’s control.

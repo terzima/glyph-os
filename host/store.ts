@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { libraryTools, models, livePrompt, providerFor } from '../contracts/index.ts'
-import type { Agent, Command, Message, Model, Receipt, Snapshot, Thread } from '../contracts/index.ts'
+import { contextMemory, libraryTools, models, livePrompt, providerFor } from '../contracts/index.ts'
+import type { Memory, Agent, Command, Message, Model, Receipt, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
 export class CommandError extends Error {
@@ -14,7 +14,7 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql', '002.sql', '003.sql']
+const migrations = ['001.sql', '002.sql', '003.sql', '004.sql']
 const CONTEXT_MESSAGES = 20
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
@@ -66,6 +66,23 @@ export class Store {
     return title ? title + ' — ' + id : id
   }
 
+  memoryHistory(id: string) {
+    return this.db.prepare('SELECT * FROM memories WHERE id=? ORDER BY version DESC').all(id)
+  }
+
+  memory(all = false): Memory[] {
+    const rows = this.db.prepare(all ? 'SELECT * FROM memories ORDER BY rowid' :
+      'SELECT * FROM current_memory ORDER BY updatedAt DESC, id').all()
+    return rows.map(({sourceId, ...fields}) => sourceId ? {...fields, sourceId} : fields) as unknown as Memory[]
+  }
+
+  searchMemory(query: string) {
+    const words = query.match(/[\p{L}\p{N}]+/gu)?.slice(0,16)
+    if (!words) return []
+    return this.db.prepare('SELECT id FROM memory_search WHERE memory_search MATCH ? ORDER BY rank,id LIMIT 50')
+      .all(words.map(word => '"' + word + '"').join(' AND ')).map(row => String(row.id))
+  }
+
   snapshot(): Snapshot {
     const { revision } = this.db.prepare('SELECT revision FROM meta').get() as { revision: number }
     const agents = this.db.prepare('SELECT id, name, role, avatar, tools, toolVersion FROM agents ORDER BY seq').all()
@@ -76,10 +93,13 @@ export class Store {
     const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds FROM threads ORDER BY seq')
       .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) =>
         (sourceMessageId ? { ...thread, sourceMessageId, ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}) } : thread) as unknown as Thread)
-    const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status, result FROM messages ORDER BY seq')
-      .all().map(({ result, ...m }) => result ? { ...m, result: JSON.parse(String(result)) } : m) as unknown as Message[]
+    const messages = this.db.prepare('SELECT id, threadId, role, text, createdAt, model, status, result, memoryRefs FROM messages ORDER BY seq')
+      .all().map(({ result, memoryRefs, ...m }) => ({ ...m,
+        ...(result ? { result: JSON.parse(String(result)) } : {}),
+        ...(memoryRefs ? { memoryRefs: JSON.parse(String(memoryRefs)) } : {}),
+      })) as unknown as Message[]
     const drafts = this.db.prepare('SELECT threadId, text FROM drafts').all() as { threadId: string; text: string }[]
-    return { revision, agents, threads, messages, drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
+    return { revision, agents, threads, messages, memories: this.memory(), drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
   }
 
   execute(input: unknown): Receipt {
@@ -146,6 +166,14 @@ export class Store {
       const blocked = this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id = r.messageId
         WHERE m.threadId = ? AND r.phase IN ('launching', 'attached', 'reconcile', 'canceling')`).get(run.threadId)
       if (blocked) return null
+      // An owner can revoke a memory while this turn is still queued.
+      const refs = this.db.prepare('SELECT memoryRefs FROM messages WHERE id=?').get(run.id)?.memoryRefs
+      if (refs && JSON.parse(String(refs)).some((ref: Memory) =>
+          !this.db.prepare("SELECT 1 FROM current_memory WHERE id=? AND version=? AND status='active'").get(ref.id,ref.version))) {
+        this.prompts.delete(run.id)
+        this.settle(run, 'done', 'canceled', 'Memory changed before sending. Review the latest context.')
+        return null
+      }
       const built = this.input(run)
       this.setPhase(run.id, 'launching')
       return built
@@ -214,9 +242,30 @@ export class Store {
       // Fence late delivery in the same transaction as the receipt lookup.
       case 'recover':
         return {}
+      case 'memory': {
+        const {memoryId, version, kind, scope, target, text, status, sourceId} = command
+        const id = memoryId ?? randomUUID()
+        const prior = this.db.prepare('SELECT * FROM current_memory WHERE id=?').get(id)
+        if (memoryId && (!prior || prior.version !== version)) throw new CommandError(409, 'Memory changed. Reopen the latest version.')
+        if (prior && (prior.sourceId ?? undefined) !== sourceId) throw new CommandError(409, 'Keep the original source.')
+        if (sourceId) {
+          const source = this.message(sourceId)
+          if (source.status !== 'completed' || source.role !== 'assistant' || (!prior && status !== 'proposed')) {
+            throw new CommandError(400, 'Save a completed reply as a proposal before activating it.')
+          }
+        }
+        if (scope === 'agent' && !this.db.prepare('SELECT id FROM agents WHERE id=?').get(target)) throw new CommandError(404, 'Agent unavailable.')
+        if (scope === 'project' && this.thread(target!).kind !== 'project') throw new CommandError(400, 'Choose a project.')
+        this.db.prepare('INSERT INTO memories(id,version,kind,scope,target,text,status,sourceId,updatedAt) VALUES(?,?,?,?,?,?,?,?,?)')
+          .run(id,version+1,kind,scope,target,text,status,sourceId ?? null,this.now())
+        this.db.prepare('DELETE FROM memory_search WHERE id=?').run(id)
+        this.db.prepare('INSERT INTO memory_search(id,text) VALUES(?,?)').run(id,text)
+        return {}
+      }
       case 'send': {
         const thread = this.thread(command.threadId)
         let prompt
+        let memory: Memory[] = []
         if (providerFor(command.model)) {
           const state = this.snapshot()
           const agent = state.agents.find(a => a.id === thread.agentId)
@@ -231,7 +280,10 @@ export class Store {
               a.edits === selected.baseline!.edits && JSON.stringify(a.sources) === JSON.stringify(selected.files)
           })) throw new CommandError(409, 'Choose a draft from this conversation.')
           if (agent?.profile?.error) throw new CommandError(409, agent.profile.error)
-          prompt = livePrompt(command.model, command.text, agent, thread, state.messages, command.history)
+          memory = contextMemory(state.memories, thread, command.fact)
+          if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
+          if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
+          prompt = livePrompt(command.model, command.text, agent, thread, state.messages, command.history, memory)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
@@ -240,6 +292,8 @@ export class Store {
         this.db.prepare('UPDATE threads SET model = ? WHERE id = ?').run(command.model, command.threadId)
         this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
+        if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
+          .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
         if (prompt) this.prompts.set(messageId, { prompt, action: command.action })
         this.record(messageId, 'queued')
@@ -406,7 +460,23 @@ function parse(input: unknown): Command {
   switch (type) {
     case 'recover':
       return { id: id('id'), type }
+    case 'memory': {
+      const version = fields.version
+      const memoryId = fields.memoryId === undefined ? undefined : id('memoryId')
+      const {scope, kind, status} = fields
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || (memoryId ? version < 1 : version !== 0) ||
+          (kind !== 'fact' && kind !== 'preference' && kind !== 'decision') ||
+          (status !== 'proposed' && status !== 'active' && status !== 'revoked') ||
+          (scope !== 'agent' && scope !== 'workspace' && scope !== 'project') ||
+          (scope === 'workspace' && fields.target !== null)) throw new CommandError(400,'Invalid memory settings.')
+      return {type, id:id('id'), version, memoryId, kind, scope, target:scope === 'workspace' ? null : id('target'),
+        status, text:filled('text',4000).trim(), sourceId:fields.sourceId === undefined ? undefined : id('sourceId')}
+    }
     case 'send':
+      const fact = fields.fact as Pick<Memory,'id'|'version'> | undefined
+      if (fact !== undefined && (!fact || typeof fact.id !== 'string' || !Number.isSafeInteger(fact.version) || !providerFor(model()))) {
+        throw new CommandError(400, 'Choose a fact and live model.')
+      }
       if (fields.history !== undefined && fields.history !== 'all' && fields.history !== 'provider' && fields.history !== 'fresh') {
         throw new CommandError(400, 'Invalid history selection')
       }
@@ -417,7 +487,7 @@ function parse(input: unknown): Command {
         action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
         throw new CommandError(400, 'Choose a live model and select files again.')
       }
-      return { id: id('id'), type, action, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
+      return { id: id('id'), type, action, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
     case 'setTool':

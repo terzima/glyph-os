@@ -2,12 +2,13 @@ import { Pair, forget, restore } from './Pair'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { KeyboardAvoidingView, Platform } from 'react-native'
 import type { Host } from './connection'
+import { MemorySheet } from './MemorySheet'
 import { ReviewSheet } from './ReviewSheet'
 import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
+import { contextMemory, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -100,6 +101,7 @@ function Connected(props: WorkspaceProps) {
 /** Which views are open on this device. Closing one never changes the work itself. */
 type Layout = { tabs: string[]; active: string | null; dm: string | null }
 type OpenSheet =
+  | { kind: 'memory' }
   | { kind: 'settings' }
   | { kind: 'model' }
   | { kind: 'play'; artifact: Artifact; url: string; fromLibrary: boolean }
@@ -127,6 +129,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   // Phones open to the list. A desktop window that becomes narrow stays in its conversation.
   const [showList, setShowList] = useState(narrow)
   const [sheet, setSheet] = useState<OpenSheet | null>(null)
+  const [facts, setFacts] = useState<Record<string, MemoryRef | undefined>>({})
   const [actions, setActions] = useState<Record<string, ToolRequest | undefined>>({})
   const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
   const activeRef = useRef(layout.active)
@@ -149,6 +152,12 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === running?.id)
   const model = chosenModels[key] ?? thread?.model ?? models[0]!
 
+  const fact = facts[key]
+  const attach = (value?: MemoryRef) => setFacts(now => ({...now,[key]:value && {id:value.id,version:value.version}}))
+  const memories = state.snapshot!.memories
+  const included = contextMemory(memories, thread, fact)
+  const promptFor = (history: HistoryMode = 'provider') =>
+    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included)
   const action = actions[key]
   const select = (value?: ToolRequest) => setActions(now => ({ ...now, [key]: value }))
   const sends = pendingSends(state, key)
@@ -180,11 +189,14 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider') => {
     if (providerFor(model) && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
-      confirmedPrompt = livePrompt(model, draftText(state, key), agent, thread, threadMessages, history)
+      confirmedPrompt = promptFor(history)
     }
+    if (fact && !providerFor(model)) return setFailure('Select a live model to use a fact.')
+    if (fact && !included.some(m => m.kind === 'fact')) return setFailure('That fact changed. Remove it and choose again.')
+    if (fact) attach()
     if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
     if (action) select()
-    if (thread) return client.send(thread.id, model, confirmedPrompt, history, action)
+    if (thread) return client.send(thread.id, model, confirmedPrompt, history, action, fact)
     try {
       const receipt = await client.startChat(model, confirmedPrompt, action)
       // Stay put if the person has moved on. The chat is in the list either way.
@@ -221,7 +233,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
   const reviewIssue = sheet?.kind !== 'review' ? null
     : state.status !== 'live' ? 'Reconnect before sending.'
-    : key !== sheet.key || model !== sheet.model || sheet.prompt !== livePrompt(model, draftText(state, key), agent, thread, threadMessages, sheet.history)
+    : key !== sheet.key || model !== sheet.model || sheet.prompt !== promptFor(sheet.history)
       ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
   const play = async (artifact: Artifact, fromLibrary = false) => {
@@ -299,12 +311,14 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         ) : null}
 
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
-          <Button testID="open-library" label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
+          {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
+          {fact && <Button label="Remove fact" testID="remove-fact" onPress={() => attach()} />}
+          <Button testID="open-library"  label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' : 'Library'}
             kind={action ? 'soft' : 'plain'} onPress={() => setSheet({ kind: 'library' })} />
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
           {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
-              prompt: livePrompt(model, draftText(state, key), agent, thread, threadMessages) })} /> : null}
+              prompt: promptFor() })} /> : null}
         </View>
         <Composer
           key={`composer-${key}`} text={draftText(state, key)} model={model} status={status}
@@ -316,6 +330,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         />
       </View>
 
+      {sheet?.kind === 'memory' && thread ? <MemorySheet key={key} client={client} thread={thread} agents={agents}
+        messages={threadMessages} memories={memories} narrow={narrow} onClose={closeSheet}
+        onAttach={memory => { attach(memory); closeSheet() }} /> : null}
       {sheet?.kind === 'play' ? <ReviewSheet narrow={narrow} name={sheet.artifact.name} url={sheet.url}
         onClose={() => sheet.fromLibrary ? setSheet({ kind: 'library' }) : closeSheet()}
         onReveal={() => reveal(sheet.artifact.library, sheet.artifact.name)} onInsert={insert}
@@ -374,9 +391,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                 {(['fresh', 'provider', 'all'] as const).map(history =>
                   <Button key={history} testID={'history-' + history} kind={sheet.history === history ? 'primary' : 'soft'}
                     label={{ fresh: 'None', provider: 'This connection', all: 'All connections' }[history]}
-                    onPress={() => setSheet({ ...sheet, history, prompt: livePrompt(model, draftText(state, key), agent, thread, threadMessages, history) })} />)}
+                    onPress={() => setSheet({ ...sheet, history, prompt: promptFor(history) })} />)}
               </View>
-              <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions and the project brief stay included.</Txt>
+              <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions, active decisions, preferences and the project brief stay included.</Txt>
             </View>
           ) : null}
           <Txt selectable testID="review-prompt">{sheet.prompt}</Txt>

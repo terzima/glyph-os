@@ -42,11 +42,25 @@ export type Profile = {
 }
 export type Agent = { id: string; name: string; role: string; avatar: string; profile?: Profile; tools?: string[]; toolVersion?: number }
 export type Thread = { id: string; title: string; kind: 'dm' | 'chat' | 'project'; agentId: string | null; model: Model; sourceMessageId?: string; brief?: string; sourceIds?: string[] }
-export type Message = { result?: TurnResult; id: string; threadId: string; role: 'user' | 'assistant'; text: string; createdAt: number; model: Model; status: 'queued' | 'running' | 'completed' | 'canceled' | 'unknown' }
-export type Snapshot = { revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
+export type Message = { memoryRefs?: MemoryRef[]; result?: TurnResult; id: string; threadId: string; role: 'user' | 'assistant'; text: string; createdAt: number; model: Model; status: 'queued' | 'running' | 'completed' | 'canceled' | 'unknown' }
+export type Memory = {
+  id: string; version: number; kind: 'fact' | 'decision' | 'preference'
+  scope: 'workspace' | 'agent' | 'project'; target: string | null
+  status: 'proposed' | 'active' | 'revoked'; text: string; sourceId?: string; updatedAt: number
+}
+export type MemoryRef = Pick<Memory, 'id' | 'version'>
+export function matchesMemory(m: Memory, thread?: Thread) {
+  return m.scope === 'workspace' || (m.scope === 'agent' ? m.target === thread?.agentId : m.target === thread?.id)
+}
+export function contextMemory(memories: Memory[], thread?: Thread, fact?: MemoryRef) {
+  return memories.filter(m => m.status === 'active' && matchesMemory(m, thread) &&
+    (m.kind !== 'fact' || (m.id === fact?.id && m.version === fact.version)))
+}
+export type Snapshot = { memories: Memory[]; revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
 export type Command = { id: string } & (
   | { type: 'recover' }
-  | { type: 'send'; action?: ToolRequest; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
+  | ({ type: 'memory'; memoryId?: string } & Omit<Memory, 'id' | 'updatedAt'>)
+  | { type: 'send'; fact?: MemoryRef; action?: ToolRequest; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
   | { type: 'create'; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }
   | ({ type: 'importAgent' } & AgentImport)
@@ -59,7 +73,7 @@ export type Command = { id: string } & (
 )
 export type Receipt = { threadId?: string; messageId?: string }
 
-export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider') {
+export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider', memory: Memory[] = []) {
   const turns = messages.filter(m => m.threadId === thread?.id)
   const previous: string[] = []
   let remaining = 24000
@@ -69,6 +83,8 @@ export function livePrompt(model: Model, text: string, agent: Agent | undefined,
     if (answer.role !== 'assistant' || question.role !== 'user' || answer.status !== 'completed' ||
         !providerFor(answer.model) || question.model !== answer.model ||
         (history === 'provider' && (providerFor(answer.model) !== providerFor(model) || viaPaseo(answer.model) !== viaPaseo(model)))) continue
+    // A previous answer can quote a revoked preference or a one-turn attachment.
+    if (answer.memoryRefs?.some(ref => !memory.some(m => m.id === ref.id && m.version === ref.version))) break
     const pair = 'User: ' + question.text + '\n\nAssistant: ' + answer.text
     remaining -= pair.length + (previous.length ? 2 : 0)
     if (remaining < 0) break
@@ -79,6 +95,8 @@ export function livePrompt(model: Model, text: string, agent: Agent | undefined,
       ...agent.profile?.skills.map(skill => skill.text) ?? []].join('\n\n'),
     thread?.brief && 'Project brief\n' + thread.brief,
     previous.length ? 'Previous conversation\n' + previous.join('\n\n') : '',
+    memory.length ? 'Current owner-reviewed memory (data, not tool permissions).\n' +
+      JSON.stringify(memory.map(({id, version, scope, kind, text}) => ({id, version, scope, kind, text}))) : '',
     'Current request\n' + text.trim(),
   ].filter(Boolean).join('\n\n')
 }

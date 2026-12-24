@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -147,12 +147,12 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest) {
+  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest, fact?: MemoryRef) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action }, { seen })
+    this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact }, { seen })
     this.releaseDraft(threadId)
   }
 
@@ -397,6 +397,19 @@ export class GlyphClient {
 
   login(provider: ProviderId) {
     return this.request('/api/login', { method: 'POST', body: JSON.stringify(provider) })
+  }
+
+  memoryHistory(id: string) {
+    return this.request('/api/memory/history?id=' + encodeURIComponent(id)) as Promise<Memory[]>
+  }
+
+  searchMemory(query: string) {
+    return this.request('/api/memory/search?q=' + encodeURIComponent(query)) as Promise<string[]>
+  }
+
+  async exportMemory() {
+    const result = await this.request('/api/memory/export', {method:'POST'}) as {path:string}
+    return result.path
   }
 
   phones(method: 'GET' | 'POST' | 'DELETE') {

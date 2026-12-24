@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
+import { livePrompt, contextMemory } from '../contracts/index.ts'
 import type { Snapshot } from '../contracts/index.ts'
 import { FakeProvider } from './provider.ts'
 import type { Evidence, RunInput } from './provider.ts'
@@ -271,4 +272,38 @@ test('An import recovers staged files without inheriting access and rejects stal
   store.execute({...grant, id:id(), enabled:false, version:1})
   assert.throws(() => store.execute({...grant, id:id()}), /access changed/)
   assert.throws(() => forbidden('read', project.threadId), /tool is off/)
+})
+
+test('J03: a handoff keeps workspace and scoped rules but an unrelated chat cannot request a project fact', t => {
+  const c = setup(t)
+  const {messageId} = c.store.execute({id:id(), type:'send', threadId:'dm-doug', text:'Plan', model})
+  c.finish()
+  const {threadId} = c.store.execute({id:id(), type:'promote', sourceMessageId:messageId, title:'Plan'})
+  const rule = {type:'memory', version:0, kind:'decision', scope:'project', target:threadId, status:'active', text:'Preserve ending'}
+  for (const fields of [{}, {scope:'workspace',target:null,text:'No publishing'}, {scope:'agent',target:'doug',text:'Use bullets'},
+    {kind:'fact',text:'Cedar drive'}, {status:'proposed',text:'Private proposal'}]) c.store.execute({...rule,...fields,id:id()})
+  c.restart()
+  const state = c.store.snapshot()
+  const selected = (key?:string) => contextMemory(state.memories,state.threads.find(th=>th.id===key)).map(m=>m.text).sort()
+  assert.deepEqual(selected(threadId), ['No publishing','Preserve ending','Use bullets'])
+  assert.deepEqual(selected('dm-doug'), ['No publishing','Use bullets'])
+  assert.deepEqual(selected('dm-lola'), ['No publishing'])
+  const [memoryId] = c.store.searchMemory('cedar')
+  assert.ok(memoryId)
+  const send = {type:'send',threadId,model:'codex/test',text:'Check',fact:{id:memoryId, version:1}}
+  assert.throws(()=>c.store.execute({...send,id:id(),threadId:'dm-doug'}),/active fact/)
+  const thread = state.threads.find(th=>th.id===threadId)
+  const memory = contextMemory(state.memories,thread,send.fact)
+  const confirmedPrompt = livePrompt('codex/test',send.text,state.agents.find(a=>a.id==='doug'),thread,state.messages,'fresh',memory)
+  assert.match(confirmedPrompt,/Cedar drive/)
+  assert.doesNotMatch(confirmedPrompt,/Private proposal/)
+  const queued = c.store.execute({...send,id:id(),history:'fresh',confirmedPrompt})
+  const replace = {...rule,id:id(),kind:'fact',memoryId, version:1, text:'Maple drive'}
+  c.store.execute(replace)
+  assert.throws(()=>c.store.execute({...replace,id:id()}),/changed/)
+  assert.deepEqual(c.store.searchMemory('cedar'),[])
+  assert.deepEqual(c.store.searchMemory('maple'),[memoryId])
+  c.store.pump()
+  assert.equal(messageIn(c.store.snapshot(),queued.messageId).status,'canceled')
+  assert.equal(launches(c.provider).some(run=>run.runId===queued.messageId),false)
 })

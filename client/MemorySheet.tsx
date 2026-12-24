@@ -1,0 +1,347 @@
+import { useEffect, useState } from 'react'
+import { Pressable, TextInput, View } from 'react-native'
+import { matchesMemory, providerFor, type Agent, type Memory, type Message, type Thread } from '../contracts'
+import { titleFrom, type GlyphClient } from './connection'
+import { growingInput } from './platform'
+import { Button, Sheet, Txt, useColors } from './ui'
+
+const PAGE = 12
+const MAX_TEXT = 4_000
+const KINDS = [['fact', 'Fact'], ['decision', 'Decision'], ['preference', 'Preference']] as const
+const GROUPS = [['proposed', 'To review'], ['active', 'Active'], ['revoked', 'Revoked']] as const
+const STATUS = { proposed: 'Proposed', active: 'Active', revoked: 'Revoked' }
+
+type Place = Pick<Memory, 'scope' | 'target'>
+type Fields = Place & Pick<Memory, 'kind' | 'text'>
+/** `base` is the version these edits started from, so the host can refuse a stale write. */
+type Draft = { base?: Memory; sourceId?: string; initial: Fields; fields: Fields }
+type Screen = 'list' | 'pick' | Draft
+
+type Props = {
+  client: GlyphClient
+  narrow: boolean
+  thread: Thread
+  agents: Agent[]
+  /** Messages of this thread, oldest first. */
+  messages: Message[]
+  memories: Memory[]
+  /** Adds one active fact to the next message. The parent closes the sheet. */
+  onAttach(memory: Memory): void
+  onClose(): void
+}
+
+const fieldsOf = ({ kind, scope, target, text }: Memory): Fields => ({ kind, scope, target, text })
+const samePlace = (a: Place, b: Place) => a.scope === b.scope && a.target === b.target
+const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.message ? failure.message : fallback
+
+/** Simulated replies end with a notice about the prototype, which is not worth remembering. */
+const contentOf = (message: Message) =>
+  (providerFor(message.model) ? message.text : message.text.replace(/\s*\(Simulated reply\.[^()]*\)\s*$/, '')).trim()
+
+function Choices<T>({ label, options, isSelected, disabled, onPick }: {
+  label: string; options: { id: string; label: string; value: T }[]; isSelected(value: T): boolean; disabled: boolean; onPick(value: T): void
+}) {
+  const colors = useColors()
+  return (
+    <View role="radiogroup" aria-label={label} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      {options.map((option) => {
+        const selected = isSelected(option.value)
+        return (
+          <Pressable key={option.id} role="radio" aria-checked={selected} aria-label={option.label} testID={option.id} disabled={disabled} onPress={() => onPick(option.value)}
+            style={{ maxWidth: '100%', minHeight: 44, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: selected ? colors.accent : colors.line, backgroundColor: selected ? colors.soft : 'transparent', outlineColor: colors.accent }}>
+            <Txt numberOfLines={1} weight="500">{option.label}</Txt>
+          </Pressable>
+        )
+      })}
+    </View>
+  )
+}
+
+export function MemorySheet({ client, narrow, thread, agents, messages, memories, onAttach, onClose }: Props) {
+  const colors = useColors()
+  const [view, setView] = useState<Screen>('list')
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState<{ query: string; ids: string[]; failed?: boolean }>()
+  const [shown, setShown] = useState(PAGE)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [focused, setFocused] = useState(false)
+  const [leaving, setLeaving] = useState<'close' | 'list' | null>(null)
+
+  const snapshot = client.getState().snapshot
+  const offline = client.getState().status !== 'live'
+  const nameOf = (id: string | null) => agents.find((agent) => agent.id === id)?.name
+  const replier = nameOf(thread.agentId) ?? 'Assistant'
+  const placeLabel = ({ scope, target }: Place) =>
+    scope === 'workspace' ? 'Everywhere'
+      : scope === 'agent' ? `Agent · ${nameOf(target) ?? 'no longer available'}`
+        : `Project · ${(target === thread.id ? thread : snapshot?.threads.find(({ id }) => id === target))?.title ?? 'no longer available'}`
+
+  /** Narrowest first, so the first is the default. */
+  const places: Place[] = [
+    ...(thread.kind === 'project' ? [{ scope: 'project', target: thread.id } as const] : []),
+    ...(thread.agentId ? [{ scope: 'agent', target: thread.agentId } as const] : []),
+    { scope: 'workspace', target: null },
+  ]
+
+  const search = query.trim()
+  // Results are ranked against saved text, so a saved change ranks them again.
+  const saved = memories.map(({ id, version }) => `${id}:${version}`).join()
+  useEffect(() => {
+    if (!search) return setFound(undefined)
+    let stale = false
+    const timer = setTimeout(() => {
+      client.searchMemory(search).then(
+        (ids) => { if (!stale) setFound({ query: search, ids }) },
+        () => { if (!stale) setFound({ query: search, ids: [], failed: true }) },
+      )
+    }, 200)
+    return () => { stale = true; clearTimeout(timer) }
+  }, [client, search, saved])
+
+  const draft = typeof view === 'object' ? view : undefined
+  const [history,setHistory] = useState<Memory[]>([])
+  const dirty = Boolean(draft && JSON.stringify(draft.fields) !== JSON.stringify(draft.initial))
+  const latest = draft?.base && memories.find(({ id }) => id === draft.base!.id)
+  const moved = Boolean(!busy && latest && latest.version !== draft?.base?.version)
+  const conflict = moved && dirty
+
+  const go = (next: Screen) => {
+    setHistory([])
+    setView(next)
+    setError('')
+    setNotice('')
+    setLeaving(null)
+  }
+  const edit = (base: Memory) => go({ base, sourceId: base.sourceId, initial: fieldsOf(base), fields: fieldsOf(base) })
+  const add = (text = '', sourceId?: string) => {
+    // A fact is the only kind that is never included by itself.
+    const initial: Fields = { kind: 'fact', ...places[0], text }
+    go({ sourceId, initial, fields: initial })
+  }
+  // Nothing typed here yet, so follow the newer version.
+  if (moved && !dirty && latest) setView({ base: latest, sourceId: latest.sourceId, initial: fieldsOf(latest), fields: fieldsOf(latest) })
+
+  const change = (patch: Partial<Fields>) => {
+    if (!draft) return
+    setView({ ...draft, fields: { ...draft.fields, ...patch } })
+    setError('')
+    setLeaving(null)
+  }
+  const run = async (label: string, fallback: string, work: () => Promise<string>) => {
+    if (busy) return
+    setBusy(label)
+    setError('')
+    setNotice('')
+    setLeaving(null)
+    try { setNotice(await work()) }
+    catch (failure) { setError(reason(failure, fallback)) }
+    finally { setBusy(''); setLeaving(null) }
+  }
+  const submit = (fields: Fields, status: Memory['status'], base?: Memory, sourceId = base?.sourceId) =>
+    client.submit({
+      type: 'memory', ...(base ? { memoryId: base.id } : {}), version: base?.version ?? 0,
+      ...fields, text: fields.text.trim(), status, ...(sourceId ? { sourceId } : {}),
+    })
+
+  const setStatus = (memory: Memory, status: Memory['status'], done: string) =>
+    void run('Saving…', 'That did not save.', async () => {
+      await submit(fieldsOf(memory), status, memory)
+      return done
+    })
+  const save = () => {
+    if (!draft) return
+    const { base, sourceId, fields } = draft
+    // Text taken from a reply waits for a separate approval. The owner's own words do not.
+    const status = base?.status ?? (sourceId ? 'proposed' : 'active')
+    void run('Saving…', 'That did not save.', async () => {
+      await submit(fields, status, base, sourceId)
+      go('list')
+      if (!base) setQuery('')
+      return base ? 'Changes saved.' : status === 'proposed' ? 'Proposal saved. Activate it when you’re ready.' : 'Memory added.'
+    })
+  }
+  const exportAll = () => void run('Exporting…', 'Could not export memory. Try again.', async () => `Saved on the Mac: ${await client.exportMemory()}`)
+
+  const leave = (to: 'close' | 'list') => {
+    if (dirty || busy) setLeaving(to)
+    else if (to === 'close') onClose()
+    else go('list')
+  }
+
+  const sourceOf = ({ sourceId }: { sourceId?: string }) => {
+    if (!sourceId) return 'Added by you'
+    const message = messages.find(({ id }) => id === sourceId) ?? snapshot?.messages.find(({ id }) => id === sourceId)
+    if (!message) return 'From a reply that is no longer available'
+    const from = message.threadId === thread.id ? thread : snapshot?.threads.find(({ id }) => id === message.threadId)
+    return `From ${nameOf(from?.agentId ?? null) ?? 'Assistant'}${from ? ` in ${from.title}` : ''}: “${titleFrom(contentOf(message))}”`
+  }
+
+  const action = (label: string, id: string, memory: Memory, onPress: () => void, kind: 'plain' | 'soft' = 'plain') => (
+    <Button label={`${label}: ${titleFrom(memory.text)}`} kind={kind} testID={`memory-${id}-${memory.id}`} disabled={Boolean(busy)} onPress={onPress}>
+      <Txt size={13} weight="500" tone={kind === 'soft' ? 'ink' : 'muted'}>{label}</Txt>
+    </Button>
+  )
+  const row = (memory: Memory) => {
+    const here = memory.status === 'active' && matchesMemory(memory, thread)
+    const attachable = here && memory.kind === 'fact'
+    return (
+      <View key={memory.id} role="listitem" testID={`memory-item-${memory.id}`} style={{ paddingTop: 12, paddingBottom: 4, gap: 5, borderTopWidth: 1, borderColor: colors.line }}>
+        <Txt size={12.5} tone="muted" testID={`memory-meta-${memory.id}`}>
+          <Txt size={12.5} weight="600" tone={memory.status === 'proposed' ? 'accent' : 'muted'}>{STATUS[memory.status]}</Txt>
+          {` · ${KINDS.find(([kind]) => kind === memory.kind)![1]} · ${placeLabel(memory)}`}
+        </Txt>
+        <Txt selectable tone={memory.status === 'revoked' ? 'muted' : 'ink'}>{memory.text}</Txt>
+        <Txt size={12.5} tone="muted" numberOfLines={2} testID={`memory-source-${memory.id}`}>{sourceOf(memory)} · {new Date(memory.updatedAt).toLocaleDateString()}</Txt>
+        {here && !attachable ? <Txt size={12.5} tone="muted">Included automatically here.</Txt> : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginLeft: memory.status === 'active' && !attachable ? -13 : 0 }}>
+          {attachable
+            ? action('Use in next message', 'attach', memory, () => onAttach(memory), 'soft') : null}
+          {memory.status === 'proposed' ? action('Activate', 'activate', memory, () => setStatus(memory, 'active', 'Memory activated.'), 'soft') : null}
+          {memory.status === 'revoked' ? action('Restore', 'restore', memory, () => setStatus(memory, 'active', 'Memory restored and active.'), 'soft') : null}
+          {action('Edit', 'edit', memory, () => edit(memory))}
+          {memory.status !== 'revoked' ? action('Revoke', 'revoke', memory, () => setStatus(memory, 'revoked', 'Memory revoked. You can restore it.')) : null}
+        </View>
+      </View>
+    )
+  }
+
+  const list = () => {
+    if (search) {
+      if (!found) return <Txt role="status" tone="muted" testID="memory-searching">Searching…</Txt>
+      if (found.failed) return <Txt role="alert" tone="accent" testID="memory-search-error">Could not search memory. Check the connection and try again.</Txt>
+      const results = found.ids.flatMap((id) => memories.find((memory) => memory.id === id) ?? [])
+      return <>
+        <Txt role="status" size={12.5} tone="muted" testID="memory-result-count">
+          {found.query !== search ? 'Searching…' : results.length ? `${results.length} found, best match first` : 'Nothing matches that search.'}
+        </Txt>
+        {results.length ? <View role="list" aria-label="Search results" testID="memory-results">{results.map(row)}</View> : null}
+      </>
+    }
+    if (!memories.length) return <Txt tone="muted" testID="memory-empty">Nothing saved yet. Add something worth remembering, or start from a reply.</Txt>
+    return GROUPS.map(([status, label]) => {
+      const group = memories.filter((memory) => memory.status === status).sort((a, b) => b.updatedAt - a.updatedAt)
+      return group.length ? (
+        <View key={status} testID={`memory-group-${status}`} style={{ gap: 8 }}>
+          <Txt role="heading" aria-level={2} weight="600">{label} · {group.length}</Txt>
+          <View role="list" aria-label={label}>{group.map(row)}</View>
+        </View>
+      ) : null
+    })
+  }
+
+  const picker = () => {
+    const replies = messages.filter((message) => message.role === 'assistant' && message.status === 'completed' && contentOf(message))
+    if (!replies.length) return <Txt tone="muted" testID="memory-no-replies">There are no completed replies in this chat yet.</Txt>
+    return <>
+      <Txt tone="muted">Pick one, then trim it to what’s worth remembering. Nothing is saved until you review it.</Txt>
+      <View role="group" aria-label="Replies, newest first" testID="memory-replies" style={{ gap: 2 }}>
+        {replies.slice(-shown).reverse().map((message) => {
+          const used = memories.some(({ sourceId }) => sourceId === message.id)
+          return (
+            <Pressable key={message.id} role="button" aria-label={`Use reply: ${titleFrom(contentOf(message))}${used ? ', already in memory' : ''}`} testID={`memory-reply-${message.id}`} onPress={() => add(contentOf(message), message.id)}
+              style={(press) => ({ minHeight: 48, padding: 10, borderRadius: 12, outlineColor: colors.accent, backgroundColor: press.pressed || (press as { hovered?: boolean }).hovered ? colors.soft : 'transparent' })}>
+              <Txt size={12} tone="muted">{replier}{used ? ' · already in memory' : ''}</Txt>
+              <Txt numberOfLines={3}>{contentOf(message)}</Txt>
+            </Pressable>
+          )
+        })}
+        {replies.length > shown ? <Button label="Show earlier replies" tone="muted" testID="memory-show-earlier" onPress={() => setShown(shown + PAGE)} /> : null}
+      </View>
+    </>
+  }
+
+  const input = { color: colors.ink, fontSize: 16, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base, outlineColor: colors.accent }
+  const over = draft ? draft.fields.text.trim().length - MAX_TEXT : 0
+  const editor = ({ base, sourceId, fields }: Draft) => {
+    // A record from another project or agent can stay where it is.
+    const options = !places.some(p => samePlace(fields,p)) ? [fields, ...places] : places
+    return <>
+      <View style={{ gap: 6 }}>
+        {base && base.version > 1 && <Button label={history.length ? 'Hide versions' : 'Earlier versions'} testID="memory-versions"
+          disabled={Boolean(busy)} onPress={() => {
+            if (history.length) return setHistory([])
+            void run('Loading…', 'Could not load earlier versions.', async () => {
+              setHistory((await client.memoryHistory(base.id)).filter(m => m.version < base.version))
+              return ''
+            })
+          }} />}
+        {history.map(m => <View key={m.version} style={{gap:4}}>
+          <Txt size={13} tone="muted">v{m.version} · {placeLabel(m)} · {m.kind} · {m.status}</Txt>
+          <Txt selectable>{m.text}</Txt>
+          <Button label="Use this text" testID={'memory-use-' + m.version} disabled={Boolean(busy)}
+            onPress={() => { change({text:m.text}); setHistory([]) }} />
+        </View>)}
+        <Txt size={12.5} weight="600" tone="muted">Remember</Txt>
+        <TextInput aria-label="Memory text" testID="memory-text" multiline value={fields.text} editable={!busy} autoFocus={!narrow && !base && !sourceId}
+          onChangeText={(text) => change({ text })} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          style={[input, { lineHeight: 23, minHeight: 110, maxHeight: narrow ? 220 : 280, paddingVertical: 11, textAlignVertical: 'top' }, growingInput, { borderColor: focused ? colors.accent : colors.line }]} />
+        {over > 0 ? <Txt role="status" size={12.5} tone="accent" testID="memory-too-long">Shorten this by {over.toLocaleString('en-US')} characters to save.</Txt> : null}
+        <Txt size={12.5} tone="muted" numberOfLines={2} testID="memory-form-source">{sourceOf({ sourceId })}</Txt>
+      </View>
+      <View style={{ gap: 6 }}>
+        <Txt size={12.5} weight="600" tone="muted">Kind</Txt>
+        <Choices label="Kind" disabled={Boolean(busy)} isSelected={(kind) => kind === fields.kind} onPick={(kind) => change({ kind })}
+          options={KINDS.map(([value, label]) => ({ id: `memory-kind-${value}`, label, value }))} />
+        <Txt size={12.5} tone="muted" testID="memory-kind-hint">
+          {fields.kind === 'fact' ? 'Sent only when you add it to a message.' : 'When active, included automatically in new messages where it applies.'}
+        </Txt>
+      </View>
+      <View style={{ gap: 6 }}>
+        <Txt size={12.5} weight="600" tone="muted">Applies to</Txt>
+        <Choices label="Applies to" disabled={Boolean(busy)} isSelected={(place) => samePlace(place, fields)} onPick={({ scope, target }) => change({ scope, target })}
+          options={options.map((value) => ({ id: places.includes(value) ? `memory-scope-${value.scope}` : 'memory-scope-original', label: placeLabel(value), value }))} />
+      </View>
+    </>
+  }
+
+  const messageStyle = { paddingHorizontal: 22, paddingTop: 8 }
+  const header = <>
+    {view === 'list' ? (
+      <View style={{ paddingHorizontal: 22, paddingTop: 8, gap: 6 }}>
+        <TextInput aria-label="Search memory" testID="memory-search" placeholder="Search all memory" placeholderTextColor={colors.muted} autoCapitalize="none" autoCorrect={false}
+          value={query} onChangeText={setQuery} style={[input, { minHeight: 46 }]} />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          <Button kind="soft" label="Add" icon="plus" testID="memory-add" disabled={Boolean(busy)} onPress={() => add()} />
+          <Button kind="soft" label="From a reply" testID="memory-propose" disabled={Boolean(busy)} onPress={() => { setShown(PAGE); go('pick') }} />
+          <Button label="Export all versions" tone="muted" testID="memory-export" disabled={Boolean(busy) || !memories.length} onPress={exportAll} />
+        </View>
+      </View>
+    ) : null}
+    {conflict && latest && draft ? (
+      <View testID="memory-conflict" style={{ marginHorizontal: 22, marginTop: 8, padding: 12, borderRadius: 12, backgroundColor: colors.soft, gap: 6 }}>
+        <Txt role="alert" size={13}>This memory changed somewhere else. The latest version says: “{latest.text}”</Txt>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          <Button kind="soft" label="Keep my edits" testID="memory-conflict-keep" onPress={() => { setView({ ...draft, base: latest, initial: fieldsOf(latest) }); setError('') }} />
+          <Button label="Load latest" testID="memory-conflict-reload" onPress={() => edit(latest)} />
+        </View>
+      </View>
+    ) : null}
+    {error && !conflict ? <Txt role="alert" testID="memory-error" tone="accent" style={messageStyle}>{error}</Txt> : null}
+    {busy || notice ? <Txt role="status" selectable testID="memory-status" size={13} tone="muted" style={messageStyle}>{busy && offline ? 'Waiting to reconnect…' : busy || notice}</Txt> : null}
+  </>
+
+  const blocked = Boolean(busy) || over > 0 || conflict || !draft?.fields.text.trim() || Boolean(draft.base && !dirty)
+  const footer = leaving || view !== 'list' ? (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 22, paddingVertical: 12, borderTopWidth: 1, borderColor: colors.line }}>
+      {leaving ? <>
+        <Txt role="alert" testID="memory-leave" size={13} style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180 }}>
+          {busy ? 'Still working. If you close now, you won’t see whether it worked.' : 'Leave without saving your edits?'}
+        </Txt>
+        <Button label={busy ? 'Close anyway' : 'Discard'} testID="memory-discard" onPress={() => (busy || leaving === 'close' ? onClose() : go('list'))} />
+        <Button kind="primary" label={busy ? 'Wait' : 'Keep editing'} testID="memory-keep-editing" onPress={() => setLeaving(null)} />
+      </> : <>
+        <Button label="Cancel" tone="muted" testID="memory-cancel" disabled={Boolean(busy)} onPress={() => leave('list')} />
+        {draft ? <Button kind="primary" label={draft.base ? 'Save changes' : draft.sourceId ? 'Save proposal' : 'Add memory'} testID="memory-save" disabled={blocked} onPress={save} /> : null}
+      </>}
+    </View>
+  ) : null
+
+  return (
+    <Sheet title={view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a reply' : view.base ? 'Edit memory' : view.sourceId ? 'Review proposal' : 'Add memory'}
+      testID="memory-sheet" narrow={narrow} tall page={typeof view === 'string' ? view : 'edit'} header={header} footer={footer} onClose={() => leave('close')}>
+      {view === 'list' ? list() : view === 'pick' ? picker() : editor(view)}
+    </Sheet>
+  )
+}
