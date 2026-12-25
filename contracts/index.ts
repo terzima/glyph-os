@@ -150,10 +150,9 @@ export type Command = { id: string } & (
 )
 export type Receipt = { threadId?: string; messageId?: string }
 
-export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider', memory: Memory[] = [], approvals: Approval[] = [], webSearch = false) {
+export function promptHistory(model: Model, messages: Message[], thread: Thread | undefined, history: HistoryMode, memory: Memory[]) {
   const turns = contextMessages(messages, thread)
-  const approved = currentApprovals(approvals, thread?.id)
-  const previous: string[] = []
+  const previous: { id: string; text: string }[] = []
   let remaining = 24000
   for (let i = turns.length - 1; history !== 'fresh' && i > 0 && previous.length < 6; i--) {
     const answer = turns[i]
@@ -166,8 +165,14 @@ export function livePrompt(model: Model, text: string, agent: Agent | undefined,
     const pair = 'User: ' + question.text + '\n\nAssistant: ' + answer.text
     remaining -= pair.length + (previous.length ? 2 : 0)
     if (remaining < 0) break
-    previous.unshift(pair)
+    previous.unshift({ id: answer.id, text: pair })
   }
+  return previous
+}
+
+export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider', memory: Memory[] = [], approvals: Approval[] = [], webSearch = false) {
+  const approved = currentApprovals(approvals, thread?.id)
+  const previous = promptHistory(model, messages, thread, history, memory).map(pair => pair.text)
   return [
     agent && [agent.name + ' — ' + agent.role, agent.profile?.instructions,
       ...agent.profile?.skills.map(skill => skill.text) ?? []].join('\n\n'),

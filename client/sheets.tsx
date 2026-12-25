@@ -202,7 +202,7 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
         <Txt size={13} tone="muted"><Txt size={13} weight="600">Billing. </Txt>{paseo
           ? 'Paseo uses its own account settings and may incur charges. Check them before sending.'
           : 'Direct uses the CLI accounts signed in on your Mac. Plan limits and paid extras can apply.'}</Txt>
-        <Txt size={13} tone="muted"><Txt size={13} weight="600">History. </Txt>{paseo ? 'Paseo keeps its own copy of each request and reply. ' : ''}Your Glyph conversation stays when you switch. By default, only recent replies from the same engine and provider are sent as context.{preference ? '' : ' Use Context beside the composer to change that for a message.'}</Txt>
+        <Txt size={13} tone="muted"><Txt size={13} weight="600">History. </Txt>{paseo ? 'Paseo keeps its own copy of each request and reply. ' : ''}Your Glyph conversation stays when you switch. By default, only recent replies from the same engine and provider are used as context.{preference ? '' : ' Use Context beside the composer to change that for a message.'}</Txt>
       </View>}
       {paseo ? <PaseoModels client={client} model={model} status={status} onRetry={check} onPick={onPick} />
         : <Connections client={client} model={routed ? undefined : model} onPick={onPick} consult={consult} />}

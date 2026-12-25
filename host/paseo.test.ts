@@ -4,24 +4,26 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { PaseoError, paseoReady, runPaseo } from './paseo.ts'
+import { PaseoSessions, PaseoError, paseoReady, runPaseo } from './paseo.ts'
 
 // A stand-in for the SDK root. The real SDK, daemon and CLIs are exercised by a separate disposable fixture.
 const sdk = `
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 const file = name => new URL('../../../../' + name, import.meta.url)
 const log = (call, value) => appendFileSync(file('calls.jsonl'), JSON.stringify({ call, value }) + '\\n')
 export function createPaseoClient(config) {
   const plan = JSON.parse(readFileSync(file('plan.json'), 'utf8'))
   let status = 'idle', listener
   const agent = {
+    async refresh() { log('refresh') },
+    current() { return plan.snapshot && { ...plan.snapshot, workspaceId: JSON.parse(readFileSync(file('workspace.json'), 'utf8')) } },
     timeline: { subscribe(handler) { listener = handler; log('subscribe'); return { ready: Promise.resolve() } } },
     async send(text) {
       log('send', text)
       for (const event of plan.events ?? []) listener({ event })
       if (plan.drop) status = 'disconnected'
     },
-    async waitForFinish() { return plan.finish },
+    async waitForFinish() { return { ...plan.finish, final: agent.current() } },
     async archive() { log('archive agent') },
   }
   return {
@@ -32,6 +34,7 @@ export function createPaseoClient(config) {
     agents: { ref: () => agent },
     workspaces: {
       async create(options) {
+        writeFileSync(file('workspace.json'), JSON.stringify(options.workspaceId))
         log('workspace', options)
         return { agents: { async create(options) { log('agent', options); return agent } } }
       },
@@ -40,7 +43,7 @@ export function createPaseoClient(config) {
   }
 }
 `
-type Plan = { events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
+type Plan = { snapshot?: object; events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
 const usage = { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3, totalCostUsd: 0.25 }
 const done = { events: [{ type: 'turn_completed', usage }], finish: { status: 'idle', lastMessage: 'Hello' } }
 const idle = new AbortController().signal
@@ -179,4 +182,25 @@ test('a Paseo specialist and lead get distinct attempts and isolated prompts', a
   assert.equal(prompts[0], 'Review this hook')
   assert.match(prompts[1], /Lead only[\s\S]*Hello/)
   assert.equal(new Set(log.filter(e => e.call === 'agent').map(e => e.value.idempotencyKey)).size, 2)
+})
+
+test('only matching chat history resumes, streaming assistant text without private events', async t => {
+  const item = (type: string, text: string) => ({ type: 'timeline', item: { type, text } })
+  const log = setup(t, { ...done, snapshot: { status: 'idle', updatedAt: 'v1' },
+    events: [item('reasoning', 'private'), item('assistant_message', 'Hel'), item('assistant_message', 'lo'), ...done.events] })
+  const sessions = new PaseoSessions()
+  const progress: string[] = []
+  const send = (id: string, context: string, previous: string[]) =>
+    runPaseo(id, 'codex', 'test', 'Full ' + id, idle, text => progress.push(text),
+      sessions.take('dm', { context, previous, request: 'New ' + id }), true)
+  await send('a', 'profile', [])
+  await send('b', 'profile', ['a'])
+  assert.deepEqual(progress.slice(-2), ['Hel', 'Hello'])
+  assert.ok(!progress.join('').includes('private'))
+  await send('c', 'changed', ['a','b'])
+  await send('d', 'changed', ['b','c'])
+  sessions.take('dm')
+  await runPaseo('e', 'codex', 'test', 'Fresh', idle)
+  assert.deepEqual(log().filter(e => e.call === 'send').map(e => e.value),
+    ['Full a', 'New b', 'Full c', 'Full d', 'Fresh'])
 })

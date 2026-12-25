@@ -104,6 +104,8 @@ npm run paseo:setup
 
 Start the host and open **Model & usage**. Select **Paseo**, choose Codex or Claude, pick or enter an exact model ID and press **Use through Paseo**. Suggestions come from Direct. Service readiness does not confirm model or account availability. Paseo controls accounts, billing and retained request history. Check its settings before sending. Paseo’s own agent tools and relay are disabled. Glyph Library tools still work through the host. Frame sharing and web search require Direct Codex. Codex can still read local files before a tool attempt fails the turn. Only use this with a trusted local setup. Stopping or disconnecting may leave work running. Check before repeating a request.
 
+Ordinary Paseo follow-ups can continue the same session for up to 15 minutes of inactivity while the host stays running. Glyph sends just the new request when the reviewed context still matches. If older messages leave the six-exchange or 24,000-character window, Glyph starts a separate session with the current context. Attachments, consultations and one-time facts run separately. **Context → None** starts a separate request without chat history. Live replies can change until completion.
+
 Return to **Direct** and choose a model to switch back. The service removes its connection and configuration files when the host stops normally. To disable startup, quit the host and remove only the `managed` marker in the Paseo installation folder. After a crash, check that the service is stopped before moving aside stale `connection.json` and `service/config.json` in the installation folder. Preserve any history you need.
 
 ### Personal account limits

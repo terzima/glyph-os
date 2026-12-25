@@ -1,4 +1,4 @@
-import { runPaseo, PaseoError } from './paseo.ts'
+import { PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
 import { FileError } from './files.ts'
 import { SpeechError } from './transcribe.ts'
@@ -38,6 +38,7 @@ const framePrompt = (frames: Frame[]) => [
 ].join('\n')
 
 export class Runtime implements Provider {
+  private sessions = new PaseoSessions()
   private library: Library
   private demo: FakeProvider
   private enabled: boolean
@@ -50,6 +51,7 @@ export class Runtime implements Provider {
   }
 
   launch(id: string, input: RunInput) {
+    const session = input.threadId && this.enabled ? this.sessions.take(input.threadId, input.continuation) : undefined
     const provider = providerFor(input.model)
     if (!provider) return this.demo.launch(id, input)
     const turn = { controller: new AbortController(), evidence: { state: 'running', text: '' } as Evidence }
@@ -70,7 +72,7 @@ export class Runtime implements Provider {
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
       progress('Connecting to Paseo…')
-      return runPaseo(id, provider, model, prompt, turn.controller.signal, progress)
+      return runPaseo(id, provider, model, prompt, turn.controller.signal, progress, session, !input.action)
     }
     const consult = async (peer: NonNullable<RunInput['specialist']>) => {
       progress('Consulting ' + peer.name + '…')
@@ -125,6 +127,7 @@ export class Runtime implements Provider {
 
   close() {
     for (const turn of this.turns.values()) turn.controller.abort()
+    this.sessions.close()
     this.demo.close()
   }
 }

@@ -1,4 +1,4 @@
-// Optional: one chat turn through a Paseo 0.22.4 daemon on this Mac, using only the root export of @getpaseo/client.
+// Optional: chat through a Paseo 0.22.4 daemon on this Mac, using only the root export of @getpaseo/client.
 //
 // Limits
 // - Paseo owns the account, billing, environment and system prompt. A reply here is no evidence of a subscription.
@@ -6,7 +6,7 @@
 // - Codex cannot start without tools here. It runs read-only and any tool use fails the turn, but a read may already have run.
 // - The SDK root has no cancel call. Stopping archives the agent, which ends its process.
 // - If the connection or this host dies, the daemon may still finish the turn. It denies every permission request by
-//   itself and archives the agent when the turn ends. The empty workspace can remain.
+//   itself. A disconnected agent or workspace can remain in Paseo.
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { validModelId } from '../contracts/index.ts'
+import type { RunInput } from './provider.ts'
 import type { ChatResult } from './cli.ts'
 
 const VERSION = '0.22.4'
@@ -26,11 +27,14 @@ export class PaseoError extends Error {}
 
 // The part of the SDK root used here. The package is installed separately, so its own types are not available.
 type Usage = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number }
-type StreamEvent = { type: string; item?: { type: string }; usage?: Usage; nextTurnPending?: boolean }
-type Finish = { status: 'idle' | 'error' | 'permission' | 'timeout'; lastMessage: string | null }
+type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string }; usage?: Usage; nextTurnPending?: boolean }
+type Snapshot = { updatedAt: string; status: string; archivedAt?: string | null; workspaceId: string }
+type Finish = { final?: Snapshot; status: 'idle' | 'error' | 'permission' | 'timeout'; lastMessage: string | null }
 type Agent = {
   timeline: { subscribe(handler: (event: { event: StreamEvent }) => void): { ready: Promise<unknown> } }
-  send(text: string): Promise<void>
+  refresh(): Promise<unknown>
+  current(): Snapshot | null
+  send(text: string, options: { messageId: string }): Promise<void>
   waitForFinish(timeoutMs: number): Promise<Finish>
   archive(): Promise<unknown>
 }
@@ -118,17 +122,57 @@ const claudeEnv = {
   CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP: '1',
 }
 
-// `id` names one attempt. Paseo refuses a second run with the same id instead of repeating it.
+type Handle = { workspaceId: string; agentId: string; updatedAt: string }
+type Session = { prior?: Handle; request: string; keep(handle: Handle, replyId: string): void }
+
+// Only the daemon holds session contents. Never reuse a turn that fell outside the reviewed window.
+export class PaseoSessions {
+  private idle = new Map<string, { handle: Handle; context: string; ids: string[]; timer: NodeJS.Timeout }>()
+
+  take(thread: string, next?: RunInput['continuation']): Session | undefined {
+    const entry = this.idle.get(thread)
+    let prior: Handle | undefined
+    if (entry) {
+      clearTimeout(entry.timer)
+      this.idle.delete(thread)
+      if (next && entry.context === next.context && entry.ids.length === next.previous.length &&
+          entry.ids.every((id, i) => id === next.previous[i])) prior = entry.handle
+      else void retire(entry.handle)
+    }
+    if (!next) return
+    return {
+      prior, request: next.request,
+      keep: (handle, replyId) => {
+        const timer = setTimeout(() => this.take(thread), 15 * 60_000).unref()
+        this.idle.set(thread, { handle, context: next.context, ids: [...next.previous, replyId], timer })
+      },
+    }
+  }
+
+  close() {
+    for (const thread of this.idle.keys()) this.take(thread)
+  }
+}
+
+async function retire(handle: Handle) {
+  const client = await open().catch(() => null)
+  if (!client) return
+  await cleanup(client, handle.workspaceId, handle.agentId, Promise.resolve())
+  await close(client)
+}
+
 export async function runPaseo(
   id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
+  session?: Session, stream = false,
 ): Promise<ChatResult> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
   signal.throwIfAborted()
   const client = await open()
   // Chosen here so cleanup can name them even when a creation response is lost.
-  const workspaceId = `wks_${randomBytes(8).toString('hex')}`
-  const agentId = randomUUID()
+  let workspaceId = `wks_${randomBytes(8).toString('hex')}`
+  let agentId: string = randomUUID()
+  let retained = false
   const turn = Promise.withResolvers<Usage | undefined>()
   const halt = Promise.withResolvers<never>()
   for (const { promise } of [turn, halt]) promise.catch(() => {})
@@ -149,30 +193,62 @@ export async function runPaseo(
   let failure: unknown
   try {
     signal.throwIfAborted()
-    // Creating the workspace separately matters: an agent created with a prompt and no workspace
-    // makes Paseo send that prompt to a second model for a title.
-    const placed = client.workspaces.create({
-      workspaceId, idempotencyKey: `glyph-${id}`, source: { kind: 'managed_directory' }, title: 'Glyph OS chat', background: true,
-    })
-    creating = placed
-    const workspace = await step(placed)
-    progress?.('Starting ' + (provider === 'codex' ? 'Codex' : 'Claude') + ' in Paseo…')
-    const created = workspace.agents.create({
-      agentId, idempotencyKey: `glyph-${id}`, title: 'Glyph OS chat', background: true, autoArchive: true,
-      ...(provider === 'claude' ? { env: claudeEnv } : {}),
-      config: { provider: `${provider}/${model}`, ...permissions[provider], toolPolicy: { preapproved: [], unmatched: 'deny' } },
-    })
-    creating = created
-    const agent = await step(created)
-    await step(agent.timeline.subscribe(({ event }) => observe(event, turn)).ready)
-    // Observing before sending: a canceled turn also ends as "idle" with partial text, so only its event tells them apart.
+    let agent: Agent | undefined
+    const prior = session?.prior
+    if (prior) {
+      const ref = client.agents.ref(prior.agentId)
+      await step(within(ref.refresh(), CONNECT_MS))
+      const snapshot = ref.current()
+      if (snapshot?.status === 'idle' && !snapshot.archivedAt && snapshot.updatedAt === prior.updatedAt &&
+          snapshot.workspaceId === prior.workspaceId) {
+        agent = ref
+        workspaceId = prior.workspaceId
+        agentId = prior.agentId
+        progress?.('Continuing in Paseo…')
+      } else if (snapshot?.status === 'idle') void retire(prior)
+    }
+    const continuing = Boolean(agent)
+    if (!agent) {
+      // Creating the workspace separately matters: an agent created with a prompt and no workspace
+      // makes Paseo send that prompt to a second model for a title.
+      const placed = client.workspaces.create({
+        workspaceId, idempotencyKey: `glyph-${id}`, source: { kind: 'managed_directory' }, title: 'Glyph OS chat', background: true,
+      })
+      creating = placed
+      const workspace = await step(placed)
+      progress?.('Starting ' + (provider === 'codex' ? 'Codex' : 'Claude') + ' in Paseo…')
+      const created = workspace.agents.create({
+        agentId, idempotencyKey: `glyph-${id}`, title: 'Glyph OS chat', background: true, autoArchive: !session,
+        ...(provider === 'claude' ? { env: claudeEnv } : {}),
+        config: { provider: `${provider}/${model}`, ...permissions[provider], toolPolicy: { preapproved: [], unmatched: 'deny' } },
+      })
+      creating = created
+      agent = await step(created)
+    }
+    let partial = ''
+    let message: string | undefined
+    await step(agent.timeline.subscribe(({ event }) => {
+      observe(event, turn)
+      const item = event.item
+      if (stream && sent && event.type === 'timeline' && item?.type === 'assistant_message' && item.text) {
+        if (item.messageId !== message) partial = ''
+        message = item.messageId
+        partial = (partial + item.text).slice(-64000)
+        progress?.(partial)
+      }
+    }).ready)
+    signal.throwIfAborted()
     sent = true
-    await step(agent.send(prompt))
     progress?.('Waiting for ' + model + ' through Paseo…')
+    await step(agent.send(continuing ? session!.request : prompt, { messageId: id }))
     const usage = await step(turn.promise)
-    const { status, lastMessage } = await step(agent.waitForFinish(CLEANUP_MS))
+    const { status, lastMessage, final } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
     result = { text: lastMessage, ...reported(provider, usage) }
+    if (session && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
+      session.keep({ workspaceId, agentId, updatedAt: final.updatedAt }, id)
+      retained = true
+    }
   } catch (error) {
     failure = error === signal.reason || error instanceof PaseoError ? error : new PaseoError('Paseo could not complete this request.')
   } finally {
@@ -181,7 +257,7 @@ export async function runPaseo(
     signal.removeEventListener('abort', abort)
   }
 
-  const cleaned = await cleanup(client, workspaceId, agentId, creating)
+  const cleaned = retained || await cleanup(client, workspaceId, agentId, creating)
   await close(client)
   if (result) return result // The turn is over. Leftover cleanup does not make its reply untrue.
   if (sent && !cleaned) {

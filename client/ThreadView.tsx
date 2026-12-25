@@ -57,18 +57,21 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
         {messages.map((message) => {
           const mine = message.role === 'user'
           const result = message.result
-          const status = message.status === 'canceled' && viaPaseo(message.model) ? 'Stopped waiting. Check Paseo before retrying.'
+          const live = !mine && message.status === 'running' && viaPaseo(message.model) && Boolean(message.text)
+          const partial = !mine && message.status === 'canceled' && viaPaseo(message.model) && Boolean(message.text)
+          const status = live ? 'Live · not final'
             : message.status === 'unknown' && providerFor(message.model)
             ? 'Reply lost. This request may have used your allowance. Stop waiting to continue.'
-            : result?.error ?? (message.status === 'running' && message.text && providerFor(message.model) ? '' : statusText[message.status])
+            : result?.error ?? (message.status === 'canceled' && viaPaseo(message.model) ? 'Stopped waiting. Check Paseo before retrying.'
+            : message.status === 'running' && message.text && providerFor(message.model) ? '' : statusText[message.status])
           const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
           const observed = providerFor(message.model) ? result?.model ? 'Answered by ' + result.model : message.status === 'completed' ? 'Model unreported' : '' : 'simulated'
           const price = result?.apiUsd != null ? '~$' + result.apiUsd.toFixed(4) + ' API equivalent' : ''
-          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, observed, usage, price, status].filter(Boolean).join(' · ')
+          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, observed, usage, price, partial && 'Not a final answer', status].filter(Boolean).join(' · ')
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
-              {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
+              {meta ? <Txt size={12} tone={live ? 'accent' : 'muted'} testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {result?.advice && <>
                 <Button label={(evidence === message.id ? 'Hide' : 'View') + ' advice · ' + result.advice.name + ' · ' + result.advice.model}
                   testID="consult-evidence" onPress={() => showEvidence(evidence === message.id ? undefined : message.id)} />

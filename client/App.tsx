@@ -487,6 +487,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                     onPress={() => setSheet({ ...sheet, history, prompt: promptFor(history) })} />)}
               </View>
               <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions, active decisions, preferences and the project brief stay included.</Txt>
+              {viaPaseo(sheet.model) && <Txt size={13} tone="muted" testID="paseo-context">{sheet.history !== 'provider' || action || consult || fact
+                ? 'This request starts a separate Paseo session.'
+                : 'If this context still matches, Glyph continues the same Paseo session and sends only your new message. Otherwise, or after the host restarts, it sends everything below to a new session. None always starts separately.'}</Txt>}
             </View>
           ) : null}
           <Txt selectable testID="review-prompt">{sheet.prompt}</Txt>

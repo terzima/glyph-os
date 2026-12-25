@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import type { Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
+  threadId?: string
+  continuation?: { context: string; previous: string[]; request: string }
   webSearch?: boolean
   grants?: string[]
   specialist?: { name: string; prompt: string; model: Model }
