@@ -87,12 +87,18 @@ export async function wordOverlays(folder:string, work:string, clips:Clip[], tit
   await new Promise<void>((resolve,reject)=>{
     const child = spawn(process.execPath,[renderer()],{cwd:work,detached:true,stdio:'ignore',
       env:{HOME:homedir(),PATH:'/usr/bin:/bin:/opt/homebrew/bin',GLYPH_BROWSER:browser}})
+    let fallback: NodeJS.Timeout | undefined
     const stop = () => {
-      try { if (child.pid) process.kill(-child.pid,'SIGKILL') } catch { /* already exited */ }
+      // Give Remotion time to close Chrome, which runs in its own process group.
+      if (!child.kill('SIGTERM')) return
+      fallback = setTimeout(() => {
+        try { if (child.pid) process.kill(-child.pid,'SIGKILL') } catch { /* already exited */ }
+      }, 3000).unref()
     }
     signal.addEventListener('abort',stop,{once:true})
     child.on('error',()=>reject(failed))
     child.on('close',code=>{
+      clearTimeout(fallback)
       signal.removeEventListener('abort',stop)
       if (signal.aborted) reject(signal.reason)
       else if (code !== 0) reject(failed)
