@@ -13,7 +13,7 @@ import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { libraryTools, canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Agent, type Message, type Model, type Thread } from '../contracts'
+import { teamFor, libraryTools, canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Agent, type Message, type Model, type Thread } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -193,7 +193,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const keep = pinned[key] === scope
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
-  const automatic = agent?.tools?.some(id => id === 'inventory' || id === 'automaticMcp')
+  const team = teamFor(agent, agents, model)
+  const automatic = team.length > 0 || agent?.tools?.some(id => id === 'inventory' || id === 'automaticMcp')
   const webSearch = Boolean(model && !action && !consult && canSearch(agent, model))
   const promptFor = (history: HistoryMode = 'provider') =>
     !model ? '' : livePrompt(model, draftText(state, key), agent, context, threadMessages, history, included, state.snapshot!.approvals, webSearch)
@@ -332,7 +333,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
       <View testID="sidebar" style={{ display: narrow && !showList ? 'none' : 'flex', width: narrow ? '100%' : 288, backgroundColor: narrow ? colors.base : colors.panel }}>
         {client.recovery && <DraftRecovery drafts={client.recovery} client={client} state={state}
           onOpen={id => id === NEW_CHAT ? openNew() : open(id)} />}
-        <Sidebar brand={brand} state={state} currentId={narrow ? null : thread?.id ?? null} onOpen={open} onNewChat={openNew} onSettings={() => setSheet({ kind: 'settings' })} />
+        <Sidebar onCancel={cancel} brand={brand} state={state} currentId={narrow ? null : thread?.id ?? null} onOpen={open} onNewChat={openNew} onSettings={() => setSheet({ kind: 'settings' })} />
       </View>
 
       <View testID="conversation" role="main" style={{ display: narrow && showList ? 'none' : 'flex', flex: 1, minWidth: 0 }}>
@@ -393,7 +394,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
           {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
           {agent && thread && !thread.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
-          {automatic && provider && !action && !consult && <Txt size={12} tone="muted">Auto tools on</Txt>}
+          {automatic && provider && !action && !consult && <Button tone="muted" label={team.length ? 'Auto · ' + team.map(t => t.peer.name).join(', ') : 'Auto tools on'}
+            onPress={() => setSheet({kind:'avatar',agentId:agent!.id,fromSettings:false,section:'tools'})} />}
           {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.shared?.length ? ' · ' + consult.shared.length + ' shared' : '') + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
             agent && coordinates && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
@@ -448,6 +450,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <Txt>Two calls. The specialist gets their profile and the question below. Leave it blank to share your entire next message. {agent?.name} reviews their answer. No files or additional delegation.</Txt>
         {paseo && <>
           <Txt tone="muted">Both calls use Paseo and its account and history settings.</Txt>
+          {agent && !sheet.brief && !sheet.shared?.length && !sheet.model && <Button label="Manage automatic delegation" testID="manage-delegation"
+            onPress={() => setSheet({kind:'avatar', agentId:agent.id, fromSettings:false, section:'tools'})} />}
           <Button kind="soft" label={sheet.model ? 'Specialist · ' + sheet.model : 'Choose a different specialist model'}
             onPress={() => setSheet({...sheet, picking:true})} />
         </>}
@@ -533,6 +537,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
           {consult && <Txt>{peer?.name} · {consult.model} receives their profile and {consult.brief ? 'only this question' : 'your new message'}{consult.shared?.length ? ' and ' + consult.shared.length + ' shared instructions' : ''}. Their answer is added to this request.{consult.brief ? '\n' + consult.brief : ''}</Txt>}
+          {!consult && !action && team.length > 0 && <Txt>Up to two specialist briefs can be sent through Paseo. {team.map(({peer,model}) => peer.name + ' · ' + model).join(', ')}</Txt>}
           {action?.visuals && <Txt>Includes sampled frames from the selected clips{action.references?.length ? ' and references' : ''}.</Txt>}
           <Txt tone="muted">Chat context for the selected connection. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}

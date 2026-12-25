@@ -1,3 +1,4 @@
+import { completedReplies } from './replies'
 import { Knowledge } from './Knowledge'
 import { useEffect, useState } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
@@ -264,18 +265,19 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
   }
 
   const picker = () => {
-    const replies = messages.filter((message) => message.role === 'assistant' && message.status === 'completed' && contentOf(message))
+    const replies = completedReplies(messages)
     if (!replies.length) return <Txt tone="muted" testID="memory-no-replies">There are no completed replies in this chat yet.</Txt>
     return <>
       <Txt tone="muted">Pick one, then trim it to what’s worth remembering. Nothing is saved until you review it.</Txt>
       <View role="group" aria-label="Replies, newest first" testID="memory-replies" style={{ gap: 2 }}>
-        {replies.slice(-shown).reverse().map((message) => {
+        {replies.slice(-shown).reverse().map(({ message, key, text, name }) => {
+          const excerpt = name ? text + '\n\nSource · ' + name + ' via ' + replier : contentOf(message)
           const used = memories.some(({ sourceId }) => sourceId === message.id)
           return (
-            <Pressable key={message.id} role="button" aria-label={`Use reply: ${titleFrom(contentOf(message))}${used ? ', already in memory' : ''}`} testID={`memory-reply-${message.id}`} onPress={() => add(contentOf(message), message.id)}
+            <Pressable key={key} role="button" aria-label={`Use reply: ${titleFrom(excerpt)}${used ? ', already in memory' : ''}`} testID={`memory-reply-${key}`} onPress={() => add(excerpt, message.id)}
               style={(press) => ({ minHeight: 48, padding: 10, borderRadius: 12, outlineColor: colors.accent, backgroundColor: press.pressed || (press as { hovered?: boolean }).hovered ? colors.soft : 'transparent' })}>
-              <Txt size={12} tone="muted">{replier}{used ? ' · already in memory' : ''}</Txt>
-              <Txt numberOfLines={3}>{contentOf(message)}</Txt>
+              <Txt size={12} tone="muted">{name || replier}{used ? ' · reply linked to memory' : ''}</Txt>
+              <Txt numberOfLines={3}>{excerpt}</Txt>
             </Pressable>
           )
         })}

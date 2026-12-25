@@ -114,6 +114,21 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
   }
   const close = () => (dirty || busy ? setLeaving(true) : onClose())
 
+  function permission(id: string, label: string) {
+    const enabled = agent.tools?.includes(id)
+    return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <Txt style={{ flex: 1 }}>{label}</Txt>
+      <Button testID={'tool-access-' + id} label={enabled ? 'Turn off' : 'Enable'} kind="soft"
+        disabled={busy || agent.toolVersion == null} onPress={async () => {
+          setBusy(true)
+          setError('')
+          try { await onTool(id, !enabled) }
+          catch (e) { setError(e instanceof Error ? e.message : 'Could not change access.') }
+          finally { setBusy(false) }
+        }} />
+    </View>
+  }
+
   const unreadable = agent.profile ? agent.profile.error : 'This agent’s files are not available, so changes cannot be saved.'
   const conflict = moved && dirty && !busy && !unreadable
   const problem = problemIn(form)
@@ -198,20 +213,14 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       {section === 'tools' ? <View style={{ gap: 12 }}>
         <Txt weight="600">Agent permissions</Txt>
         <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations. Provider software may have its own file access.</Txt>
-        <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off both automatic options to resume web search and session reuse.</Txt>
-        {Object.entries(agentTools).map(([id, { label }]) => {
-          const enabled = agent.tools?.includes(id)
-          return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Txt style={{ flex: 1 }}>{label}</Txt>
-            <Button testID={'tool-access-' + id} label={enabled ? 'Turn off' : 'Enable'} kind="soft"
-              disabled={busy || agent.toolVersion == null} onPress={async () => {
-                setBusy(true)
-                setError('')
-                try { await onTool(id, !enabled) }
-                catch (e) { setError(e instanceof Error ? e.message : 'Could not change access.') }
-                finally { setBusy(false) }
-              }} />
-          </View>
+        <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
+        {Object.entries(agentTools).map(([id, { label }]) => permission(id, label))}
+        <Txt weight="600">Paseo · automatic delegation</Txt>
+        <Txt size={13} tone="muted">Allow {agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.</Txt>
+        <Txt size={13} tone="muted">Up to two specialists per message and eight model calls including lookups. Session reuse pauses while delegation is on. A specialist uses their default Paseo model or follows the lead.</Txt>
+        {client.getState().snapshot?.agents.filter(peer => peer.id !== agent.id).map(peer => {
+          const model = peer.profile?.defaultModel
+          return permission('delegate/' + peer.id, peer.name + ' · ' + (peer.profile?.error ? 'Profile unavailable' : model?.startsWith('paseo/') ? modelLabel(model) : 'Lead model'))
         })}
       </View> : null}
       {section === 'automations' ? <Automations files={agent.profile?.automations ?? []} /> : null}

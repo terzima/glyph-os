@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { canCoordinate, canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, promptHistory, viaPaseo, providerFor } from '../contracts/index.ts'
+import { teamFor, canCoordinate, canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, promptHistory, viaPaseo, providerFor } from '../contracts/index.ts'
 import type { Approval, Memory, MemoryImport, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
@@ -20,7 +20,7 @@ const MAX_DOCUMENT = 64 * 1024
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
 type WorkState = { version: number; archived: number; contextAfter: string | null; outcome: string | null; undo: number }
-type Run = Message & { phase: 'queued' | 'launching' | 'attached' | 'reconcile' | 'canceling' | 'done' }
+type Run = Omit<Message, 'result'> & { result?: string } & { phase: 'queued' | 'launching' | 'attached' | 'reconcile' | 'canceling' | 'done' }
 
 export class Store {
   db: DatabaseSync
@@ -257,7 +257,11 @@ export class Store {
       }
       if (evidence.state === 'failed' || evidence.result) {
         const result = evidence.state === 'failed' ? { error: evidence.error } : evidence.result
-        this.db.prepare('UPDATE messages SET result = ? WHERE id = ?').run(JSON.stringify(result), run.id)
+        const encoded = JSON.stringify(result)
+        if (encoded !== run.result) {
+          this.db.prepare('UPDATE messages SET result = ? WHERE id = ?').run(encoded, run.id)
+          if (evidence.state === 'running' && run.text === evidence.text) this.bump()
+        }
         if (evidence.state === 'failed' || result?.error) return this.settle(run, 'done', 'canceled', '')
       }
       if (evidence.state === 'completed') return this.settle(run, 'done', 'completed', evidence.text)
@@ -302,7 +306,17 @@ export class Store {
   }
 
   private input(run: Run): RunInput {
-    if (providerFor(run.model)) return { model: run.model, agent: null, messages: [], ...this.prompts.get(run.id) }
+    if (providerFor(run.model)) {
+      const prepared = this.prompts.get(run.id)
+      if (prepared?.automatic?.team) {
+        const team = prepared.automatic.team
+        prepared.automatic.stillAllowed = id => {
+          const member = team.find(t => t.peer.id === id)
+          return !!member && this.db.prepare('SELECT toolVersion FROM agents WHERE id=?').get(id)?.toolVersion === member.peer.toolVersion
+        }
+      }
+      return { model: run.model, agent: null, messages: [], ...prepared }
+    }
     const agent = this.db.prepare('SELECT a.name, a.role FROM threads t JOIN agents a ON a.id = t.agentId WHERE t.id = ?')
       .get(run.threadId) as { name: string; role: string } | undefined
     const messages = this.db.prepare(`SELECT role, text FROM messages
@@ -427,8 +441,9 @@ export class Store {
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
-          if (!selected && !consult && agent && (grants.includes('inventory') || grants.includes('automaticMcp'))) {
-            automatic = { agent: agent.id, remote }
+          const team = teamFor(agent, state.agents, command.model)
+          if (!selected && !consult && agent && (team.length || grants.includes('inventory') || grants.includes('automaticMcp'))) {
+            automatic = { agent: agent.id, remote, ...(team.length ? { team } : {}) }
             webSearch = false
           }
           if (!automatic && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
@@ -544,6 +559,12 @@ export class Store {
         if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id=r.messageId JOIN threads t ON t.id=m.threadId
             WHERE t.agentId=? AND r.phase!='done'`).get(command.agentId)) {
           throw new CommandError(409, 'Finish or stop this agent’s pending work before changing access.')
+        }
+        if (command.tool.startsWith('delegate/')) {
+          const peer = command.tool.slice('delegate/'.length)
+          if (peer === command.agentId || !this.db.prepare('SELECT 1 FROM agents WHERE id=?').get(peer)) {
+            throw new CommandError(400, 'Choose a different existing specialist.')
+          }
         }
         const tools = new Set<string>(JSON.parse(String(row.tools)))
         if (command.enabled) tools.add(command.tool)
@@ -721,7 +742,7 @@ function parse(input: unknown): Command {
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model(), agentId: fields.agentId === undefined ? undefined : id('agentId') }
     case 'setTool':
       if (typeof fields.enabled !== 'boolean' || typeof fields.version !== 'number' || !Number.isSafeInteger(fields.version) ||
-          typeof fields.tool !== 'string' || !Object.hasOwn(agentTools, fields.tool)) throw new CommandError(400, 'Invalid tool setting')
+          typeof fields.tool !== 'string' || (!Object.hasOwn(agentTools, fields.tool) && !fields.tool.startsWith('delegate/'))) throw new CommandError(400, 'Invalid tool setting')
       return { id: id('id'), type, agentId: id('agentId'), tool: fields.tool, enabled: fields.enabled, version: fields.version }
     case 'importAgent':
       if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')

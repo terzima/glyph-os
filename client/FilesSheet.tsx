@@ -1,3 +1,4 @@
+import { completedReplies } from './replies'
 import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, TextInput, View } from 'react-native'
 import type { Message, ProjectFile } from '../contracts'
@@ -52,8 +53,7 @@ export function FilesSheet({ approved, onApprove, narrow, onClose, client, proje
   const files = listing?.files ?? []
   const filterable = files.length >= FILTER_FROM
   const visible = filterable ? files.filter((file) => file.name.normalize().toLowerCase().includes(filter.trim().normalize().toLowerCase())) : files
-  const replies = messages.filter((message) => message.threadId === project && message.role === 'assistant'
-    && message.status === 'completed' && !message.result?.error && message.text.trim())
+  const replies = completedReplies(messages.filter(message => message.threadId === project))
 
   const run = async (label: string, fallback: string, work: () => Promise<void>) => {
     setBusy(label)
@@ -165,7 +165,7 @@ export function FilesSheet({ approved, onApprove, narrow, onClose, client, proje
     }
   }
 
-  const chooseReply = (message: Message) => {
+  const chooseReply = (message: Pick<Message, 'text'>) => {
     const body = new Blob([message.text], { type: 'text/markdown' })
     if (body.size > MAX_TEXT) return setError(`That reply is ${sizeOf(body.size)}. Text files can be up to 64 KB.`)
     const stem = titleFrom(message.text).replace(/[^\p{L}\p{N}\p{M} _-]/gu, '').trim() || 'Reply'
@@ -247,9 +247,10 @@ export function FilesSheet({ approved, onApprove, narrow, onClose, client, proje
       </> : null}
 
       {page === 'replies' ? <View testID="file-replies" style={{ gap: 8 }}>
-        {replies.slice(-shown).reverse().map((message) => (
-          <Pressable key={message.id} role="button" aria-label={`Save reply: ${titleFrom(message.text)}`} testID={`file-reply-${message.id}`} onPress={() => chooseReply(message)} style={[frame, { padding: 14 }]}>
-            <Txt numberOfLines={3}>{message.text.trim()}</Txt>
+        {replies.slice(-shown).reverse().map((reply) => (
+          <Pressable key={reply.key} role="button" aria-label={`Save reply: ${titleFrom(reply.text)}`} testID={`file-reply-${reply.key}`} onPress={() => chooseReply(reply)} style={[frame, { padding: 14 }]}>
+            {reply.name ? <Txt tone="muted" size={13}>Specialist · {reply.name}</Txt> : null}
+            <Txt numberOfLines={3}>{reply.text.trim()}</Txt>
           </Pressable>
         ))}
         {replies.length > shown ? <Button label="Show earlier replies" tone="muted" testID="file-replies-earlier" onPress={() => setShown(shown + PAGE)} /> : null}

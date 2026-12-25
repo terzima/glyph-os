@@ -11,4 +11,4 @@
 
 ## Remaining work
 
-Verify unsynced draft recovery after force-quit on hardware and remembered MacBook access across a Mini restart. Establish bounded permissions, recovery and usage attribution before autonomous delegation or schedules. General tool installation, content-based video search, specialist workbenches and distribution remain open.
+Verify unsynced draft recovery after force-quit on hardware and remembered MacBook access across a Mini restart. Named Paseo delegation and Activity are available. Verify real specialist choices, cost and interrupted work before adding schedules or deeper delegation. General tool installation, content-based video search, specialist workbenches and distribution remain open.

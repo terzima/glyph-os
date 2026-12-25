@@ -1,5 +1,7 @@
 # Reuse register
 
+Assistant messages use the [Marked](https://github.com/markedjs/marked) 18.4.1 lexer with React Native views. Its license includes the MIT grant for Marked and the original Markdown notice. The desktop build copies the full package LICENSE into Resources. Include that notice with mobile distribution too. The lexer has no runtime dependencies. Keep the phone layout, raw copy and untrusted content journey when upgrading.
+
 Native clients use pinned MIT Expo modules for Files (document-picker), Photos (image-picker), disk-backed upload (file-system), foreground transfers (keep-awake) microphone capture (audio) and message copying (clipboard). Keep uploads in the foreground and verify cancellation, temporary-copy cleanup and original preservation when upgrading.
 
 The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed. The host bundles MIT-licensed @napi-rs/canvas to draw text into transparent images because the installed FFmpeg lacks text filters. The build checks the native module in isolation.

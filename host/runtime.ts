@@ -2,11 +2,11 @@ import { PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
 import { FileError } from './files.ts'
 import { SpeechError } from './transcribe.ts'
-import { runAutomatic } from './automatic.ts'
+import { runAutomatic, addUsage } from './automatic.ts'
 import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
+import { livePrompt, type Delegation, viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
 import { runChat } from './cli.ts'
 import type { Frame } from './cut.ts'
 import { FakeProvider, type Evidence, type Provider, type RunInput } from './provider.ts'
@@ -72,7 +72,11 @@ export class Runtime implements Provider {
       turn.evidence = { state: 'failed', error: 'Frames can only be shared with direct Codex when making a draft.' }
       return
     }
-    const progress = (text: string) => { turn.evidence = { state: 'running', text } }
+    let delegations: Delegation[] | undefined
+    const progress = (text: string, jobs?: Delegation[]) => {
+      if (jobs) delegations = jobs.map(job => ({ ...job }))
+      turn.evidence = { state: 'running', text, ...(delegations ? { result: { delegations } } : {}) }
+    }
     const ask = async (extra = '', frames: Frame[] = [], round = 0) => {
       const prompt = [input.prompt!, extra, frames.length ? framePrompt(frames) : ''].filter(Boolean).join('\n\n')
       const model = modelId(input.model)
@@ -103,10 +107,7 @@ export class Runtime implements Provider {
       }
       if (connection === 'codex') advice.apiUsd ??= codexEstimate(modelId(peer.model), advice)
       if (provider === 'codex') answer.apiUsd ??= codexEstimate(modelId(input.model), answer)
-      for (const key of ['inputTokens','outputTokens','cachedInputTokens','cacheWriteTokens','apiUsd'] as const) {
-        const a = advice[key], b = answer[key]
-        answer[key] = a == null || b == null ? undefined : a + b
-      }
+      addUsage(answer, advice)
       return {...answer, advice:evidence}
     }
     const reply: Promise<TurnResult & {text:string}> = input.specialist ? consult(input.specialist) : input.action
@@ -116,12 +117,28 @@ export class Runtime implements Provider {
           const result = await ask(extra, [], round)
           if (provider === 'codex') result.apiUsd ??= codexEstimate(modelId(input.model), result)
           return result
-        }) : ask()
+        }, viaPaseo(input.model) ? async ({ peer, model }, brief, index) => {
+          const connection = providerFor(model)
+          if (!viaPaseo(model) || !connection || connection === 'google') throw new Error('Invalid specialist model')
+          const prompt = livePrompt(model, brief, peer, undefined, [], 'fresh')
+          const access = { agent: peer.id, remote: input.automatic!.remote, delegated: true,
+            stillAllowed: input.automatic?.stillAllowed }
+          return runAutomatic(this.directory, this.library, access, peer.tools ?? [], turn.controller.signal, () => {},
+            async (extra, round) => {
+              const result = await runPaseo(id + '-peer-' + index + '-' + round, connection, modelId(model),
+                [prompt, 'You are a specialist. Return your findings to the lead. No further delegation.', extra].join('\n\n'),
+                turn.controller.signal)
+              if (connection === 'codex') result.apiUsd ??= codexEstimate(modelId(model), result)
+              return result
+            })
+        } : undefined) : ask()
     void reply.then(({ text, ...result }) => {
       if (!input.specialist && !input.automatic && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }
     }, error => {
-      turn.evidence = { state: 'failed', error: error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
+      const reason = error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.'
+      turn.evidence = delegations ? { state: 'completed', text: '', result: { delegations, error: reason } }
+        : { state: 'failed', error: reason }
     })
   }
 

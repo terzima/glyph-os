@@ -187,3 +187,16 @@ test('Basic Memory grants pin one project for manual and automatic searches', as
   const result = await callMcpTool(folder, 'doug', 'bm_search', { query: 'launch' }, signal, false, true)
   assert.deepEqual(JSON.parse(result), { project: 'brand', query: 'launch', page_size: 5, output_format: 'json' })
 })
+
+test('delegated reads require an independent grant and respect paired access', async t => {
+  const {folder, grant, save, lines} = setup(t)
+  const lookup = (remote = false) => callMcpTool(folder,'doug','day',{day:'Friday'},signal,remote,true,true)
+  for (const flags of [{automatic:true}, {delegated:true}]) {
+    save(grant('day',flags))
+    await assert.rejects(lookup(), {status:403})
+  }
+  save(grant('day',{automatic:true,delegated:true}))
+  await assert.rejects(lookup(true), {status:403})
+  assert.deepEqual(lines(),[])
+  assert.equal(await lookup(),'Events on Friday')
+})

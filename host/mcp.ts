@@ -7,7 +7,7 @@ import { FileError } from './files.ts'
 /** One agent, one server command, one tool. `env` can hold secrets and never leaves the host. */
 type Grant = {
   project?: string
-  automatic: boolean; paired: boolean; id: string; agent: string; label: string; tool: string
+  delegated: boolean; automatic: boolean; paired: boolean; id: string; agent: string; label: string; tool: string
   command: string; args: string[]; env: Record<string, string>
   example: Record<string, unknown>
 }
@@ -28,15 +28,15 @@ function parse(source: string): Grant[] {
   try { file = JSON.parse(source) } catch { throw invalid('It isn’t valid JSON.') }
   if (!record(file) || Object.keys(file).join() !== 'tools' || !Array.isArray(file.tools)) throw invalid('It needs one "tools" list.')
   const grants = file.tools.map((entry: unknown, index): Grant => {
-    const { project, automatic = false, paired = false, id, agent, label, tool, command, args = [], env = {}, example = {}, ...unknown } = record(entry) ? entry : {}
-    if (typeof automatic !== 'boolean' || typeof paired !== 'boolean' || !text(id) || !text(agent) || !text(label) || !text(tool) || !text(command) || !isAbsolute(command)
+    const { delegated = false, project, automatic = false, paired = false, id, agent, label, tool, command, args = [], env = {}, example = {}, ...unknown } = record(entry) ? entry : {}
+    if (typeof delegated !== 'boolean' || typeof automatic !== 'boolean' || typeof paired !== 'boolean' || !text(id) || !text(agent) || !text(label) || !text(tool) || !text(command) || !isAbsolute(command)
       || !Array.isArray(args) || !args.every(arg => typeof arg === 'string')
       || !record(env) || !Object.values(env).every(value => typeof value === 'string')
       || !record(example) || Object.keys(unknown).length) throw invalid(`Tool ${index + 1} has a missing or unknown setting.`)
     if (project !== undefined && (tool !== 'bm_search' || !text(project) || project.trim() !== project)) {
       throw invalid('Use project only with bm_search and specify one project name.')
     }
-    return { project, automatic, paired, id, agent, label, tool, command, args, env: env as Grant['env'], example }
+    return { delegated, project, automatic, paired, id, agent, label, tool, command, args, env: env as Grant['env'], example }
   })
   if (new Set(grants.map(({ id }) => id)).size !== grants.length) throw invalid('Each tool needs its own id.')
   return grants
@@ -62,15 +62,15 @@ async function grants(directory: string, agent: string, remote: boolean): Promis
 }
 
 /** What the sheet may show. Commands, arguments and environment stay on the host. */
-export async function mcpTools(directory: string, agent: string, remote = false) {
-  return (await grants(directory, agent, remote)).map(({ id, label, tool, example, automatic, project }) => ({
+export async function mcpTools(directory: string, agent: string, remote = false, delegated = false) {
+  return (await grants(directory, agent, remote)).filter(g => !delegated || g.delegated).map(({ id, label, tool, example, automatic, project }) => ({
     id, label, tool, ...(project ? { project, example: { query: 'search terms' } } : { example }), ...(automatic ? { automatic } : {}) }))
 }
 
 /** Starts the granted server, makes one call and stops it. Failures are never retried. */
-export async function callMcpTool(directory: string, agent: string, id: unknown, args: unknown, signal: AbortSignal, remote = false, automatic = false): Promise<string> {
+export async function callMcpTool(directory: string, agent: string, id: unknown, args: unknown, signal: AbortSignal, remote = false, automatic = false, delegated = false): Promise<string> {
   const grant = (await grants(directory, agent, remote)).find(grant => grant.id === id)
-  if (!grant || (automatic && !grant.automatic)) throw new FileError(403, 'This agent doesn’t have that tool.')
+  if (!grant || (delegated && !grant.delegated) || (automatic && !grant.automatic)) throw new FileError(403, 'This agent doesn’t have that tool.')
   if (!record(args)) throw new FileError(400, 'Arguments must be a JSON object.')
   if (JSON.stringify(args).length > MAX_ARGS) throw new FileError(413, 'These arguments are too long.')
   let parameters = args

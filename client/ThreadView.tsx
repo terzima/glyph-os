@@ -3,6 +3,7 @@ import { AccessibilityInfo, Platform, ScrollView, TextInput, View, type ScrollVi
 import { useDictation, type Speech } from './useDictation'
 import { modelId, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
 import { host, growingInput } from './platform'
+import { Markdown } from './Markdown'
 import { copyText } from './platformClipboard'
 import { Button, Txt, useColors } from './ui'
 
@@ -73,11 +74,32 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
               {meta ? <Txt size={12} tone={live ? 'accent' : 'muted'} testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {result?.toolCalls?.length ? <Txt size={12} tone="muted" testID="tool-receipt">Used {result.toolCalls.join(' · ')}</Txt> : null}
+              {result?.delegations?.map((job, index) => {
+                const key = message.id + '-' + index
+                const visible = evidence === key
+                const stage = job.error ? 'Failed' : job.text ? 'Returned' : message.status === 'running' ? 'Working' : 'Unconfirmed'
+                return <View key={key} style={{ gap: 6 }}>
+                  <Button label={job.name + ' · ' + stage + ' · ' + (visible ? 'Hide' : 'Details')} kind="soft"
+                    testID={'delegation-' + index} onPress={() => showEvidence(visible ? undefined : key)} />
+                  {visible && <>
+                    <Txt size={12} tone="muted">{[job.model, job.inputTokens != null && job.inputTokens + ' in',
+                      job.outputTokens != null && job.outputTokens + ' out', job.apiUsd != null && '~$' + job.apiUsd.toFixed(4),
+                      ...job.toolCalls ?? []].filter(Boolean).join(' · ')}</Txt>
+                    <Txt weight="600">Assignment</Txt>
+                    <Txt selectable>{job.brief}</Txt>
+                    {job.error && <Txt>{job.error}</Txt>}
+                    {job.text && <>
+                      <Markdown text={job.text} />
+                      <CopyButton label={'Copy answer from ' + job.name} text={job.text} testID={'copy-delegation-' + key} />
+                    </>}
+                  </>}
+                </View>
+              })}
               {result?.advice && <>
                 <Button label={(evidence === message.id ? 'Hide' : 'View') + ' advice · ' + result.advice.name + ' · ' + result.advice.model}
                   testID="consult-evidence" onPress={() => showEvidence(evidence === message.id ? undefined : message.id)} />
                 {evidence === message.id && <>
-                  <Txt selectable>{result.advice.text}</Txt>
+                  <Markdown text={result.advice.text} />
                   <CopyButton label={`Copy advice from ${result.advice.name}`} text={result.advice.text} testID={`copy-advice-${message.id}`} />
                 </>}
               </>}
@@ -131,7 +153,7 @@ function Bubble({ mine, author, text, testID, children }: { mine: boolean; autho
         maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 11, borderRadius: 18, backgroundColor: mine ? colors.mine : colors.soft,
         borderBottomRightRadius: mine ? 5 : 18, borderBottomLeftRadius: mine ? 18 : 5,
       }}>
-        <Txt selectable size={15} tone={mine ? 'onMine' : 'ink'}>{text}</Txt>
+        {mine ? <Txt selectable size={15} tone="onMine">{text}</Txt> : <Markdown text={text} />}
       </View>
       <View style={{ flexDirection: mine ? 'row-reverse' : 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>{children}</View>
     </View>

@@ -892,3 +892,77 @@ test('J03 / J08: a Markdown note becomes a reviewed decision shared with one spe
   assert.match(specialist,/amber captions/)
   assert.doesNotMatch(specialist,/Private question|Changed behind/)
 })
+
+test('a formatted reply renders safely, fits a phone and copies the original Markdown', {timeout:30000}, async t => {
+  const {url,home,state} = await startHost(t,true)
+  const reply = [
+    '# Launch plan', 'Use **bold**, *care*, ~~old~~ and `a < b` &amp; 5 \\* 2.',
+    '3. Third\n4. Fourth\n   - Nested\n\n- [x] Shipped\n- [ ] Waiting', '> Keep it short',
+    '| Channel | Owner | Notes | Due |\n| :-- | --: | --- | --- |\n| Email | Lola | First line<br>second line that is long enough to wrap | Friday |\n| Social | Stella | Draft | Monday |',
+    '```js\nconst wide = "' + 'x'.repeat(120) + '"\n```',
+    '[Guide](https://example.invalid/guide?a=1&amp;b=2) [Trap](javascript:alert(1)) [Entity](javascript&#58;alert(1)) [Notes](docs/plan.md)',
+    '![Tracker](https://example.invalid/pixel.png)', '<img src="https://example.invalid/raw.png" onerror="document.title=1">',
+  ].join('\n\n')
+  const cli = join(home,'.local/bin/codex')
+  const script = await readFile(cli,'utf8')
+  await writeFile(cli, script.replace("'Synthetic CLI reply'", () => JSON.stringify(reply)))
+  const browser = await chromium.launch({channel:'chrome'})
+  t.after(() => browser.close())
+  const page = await openClient(browser,url,{width:390,height:844})
+  const context = page.context()
+  const origin = new URL(url).origin
+  const external = []
+  page.on('request', request => { if (/^https?:/.test(request.url()) && new URL(request.url()).origin !== origin) external.push(request.url()) })
+  await context.route('https://example.invalid/**', route => route.fulfill({body:'ok'}))
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin})
+  const ui = id => page.getByTestId(id)
+  await ui('agent-doug').click()
+  await ui('model-picker').click()
+  await ui('models-codex').click()
+  await ui('choose-gpt-6.3-astra').click()
+  await ui('composer').fill('**Plan** it')
+  await ui('send').click()
+  const messages = ui('messages')
+  await messages.getByRole('heading',{name:'Launch plan',level:1}).waitFor()
+  await messages.getByText('**Plan** it',{exact:true}).waitFor()
+  assert.equal(await messages.locator('strong').innerText(),'bold')
+  assert.equal(await messages.locator('code').first().innerText(),'a < b')
+  await messages.getByText(/& 5 \* 2\./).waitFor()
+  assert.deepEqual(await messages.getByRole('listitem').allInnerTexts().then(items => items.map(text => text.replace(/\s+/g,' ').trim())),
+    ['3. Third','4. Fourth • Nested','• Nested','☑ Shipped','☐ Waiting'])
+  assert.equal(await messages.locator('blockquote').innerText(),'Keep it short')
+  assert.deepEqual(await messages.getByRole('columnheader').allInnerTexts(),['Channel','Owner','Notes','Due'])
+  assert.match(await messages.getByRole('cell').nth(2).innerText(),/^First line\nsecond/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  const bubble = await messages.locator('[data-testid^="message-"]').last().boundingBox()
+  assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= 390)
+
+  assert.deepEqual(await messages.locator('a').evaluateAll(links => links.map(a => [a.textContent, a.href, a.rel])), [
+    ['Guide','https://example.invalid/guide?a=1&b=2','noopener noreferrer'],
+    ['Image: Tracker','https://example.invalid/pixel.png','noopener noreferrer'],
+  ])
+  await messages.getByText('Trap (javascript:alert(1))').waitFor()
+  await messages.getByText('Notes (docs/plan.md)').waitFor()
+  await messages.getByText(/<img src=/).waitFor()
+  assert.equal(await messages.locator('img').count(),0)
+  assert.deepEqual(external,[])
+  const popup = page.waitForEvent('popup')
+  await messages.getByText('Guide',{exact:true}).click()
+  assert.equal(await (await popup).evaluate(() => [opener, document.referrer].join('')),'')
+
+  const saved = (await state()).messages.at(-1)
+  assert.equal(saved.text,reply)
+  await ui('copy-'+saved.id).click()
+  await ui('copy-'+saved.id+'-status').getByText('Copied').waitFor()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),reply)
+
+  // The Mac windows refuse to open other sites, so a link is copied there instead of doing nothing.
+  await page.addInitScript(() => { window.isTauri = true })
+  await page.reload()
+  await ui('agent-doug').click()
+  await messages.getByText('Guide',{exact:true}).click()
+  await messages.getByText('Link copied. Paste it into your browser.').waitFor()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),'https://example.invalid/guide?a=1&b=2')
+  assert.equal(new URL(page.url()).origin,origin)
+  assert.equal(context.pages().length,2)
+})

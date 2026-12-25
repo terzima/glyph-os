@@ -32,7 +32,11 @@ export type Artifact = { references?: MediaSelection; previous?: { name: string;
 export type Consultation = { shared?: MemoryRef[]; brief?: string; agentId: string; model: Model; version: string }
 export const canCoordinate = (model: Model) => ['codex','claude'].includes(providerFor(model) ?? '')
 export const canConsult = (model: Model) => !viaPaseo(model) && canCoordinate(model)
-export type TurnResult = { session?: 'new' | 'continued'; toolCalls?: string[]; advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
+export type Delegation = {
+  name: string; model: Model; brief: string; text?: string; error?: string
+  inputTokens?: number; outputTokens?: number; apiUsd?: number; toolCalls?: string[]
+}
+export type TurnResult = { delegations?: Delegation[]; session?: 'new' | 'continued'; toolCalls?: string[]; advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = {
   read: { label: 'Read documents', detail: 'Read selected notes, transcripts or data files.' },
@@ -47,18 +51,30 @@ export const agentTools = {
   automaticMcp: { label: 'Automatic MCP · share results of approved read-only tools with the model' },
 }
 
+export function teamFor(agent: Agent | undefined, agents: Agent[], model?: Model) {
+  if (!agent || !model || !viaPaseo(model)) return []
+  return agents.filter(peer => peer.id !== agent.id && agent.tools?.includes('delegate/' + peer.id) && !peer.profile?.error)
+    .map(peer => {
+      const preferred = peer.profile?.defaultModel
+      return { peer, model: preferred && viaPaseo(preferred) ? preferred : model }
+    })
+}
+
 export function canSearch(agent: Agent | undefined, model: Model) {
   return !agent?.tools?.includes('automaticMcp') && !agent?.tools?.includes('inventory') && !!agent?.tools?.includes('web') && providerFor(model) === 'codex' && !viaPaseo(model)
 }
 
 function toolContext(agent: Agent, model: Model) {
   const enabled = Object.entries(libraryTools).filter(([id]) => agent.tools?.includes(id))
-  const auto = agent.tools?.includes('automaticMcp') || agent.tools?.includes('inventory')
+  const delegates = viaPaseo(model) && agent.tools?.some(id => id.startsWith('delegate/'))
+  const auto = delegates || agent.tools?.includes('automaticMcp') || agent.tools?.includes('inventory')
   if (!enabled.length && !auto) return 'Library tools are off for this agent. The owner can enable them in agent settings under Tools.'
   return [
     'Current Glyph tools override earlier claims about access. Glyph runs these for you on the host. No shell access is needed.',
     agent.tools?.includes('inventory') && 'Automatic Library search can share matching file names and sizes with this model in ordinary chats.',
     agent.tools?.includes('automaticMcp') && 'Approved automatic MCP tools may share read-only results with this model in ordinary chats.',
+    delegates && 'Paseo delegation is available only through an explicit delegate catalog entry. Approved IDs: ' +
+      JSON.stringify(agent.tools?.filter(id => id.startsWith('delegate/'))),
     auto && 'Only call the tools listed for this request. Up to three lookups per message. No uploads or writes.',
     ...enabled.map(([, tool]) => tool.label + ' — ' + tool.detail),
     enabled.some(([id]) => id === 'cut' || id === 'analyze') &&

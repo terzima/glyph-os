@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Model, ToolRequest, TurnResult } from '../contracts/index.ts'
+import type { Agent, Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
-  automatic?: { agent: string; remote: boolean }
+  automatic?: { agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
   threadId?: string
   continuation?: { context: string; previous: string[]; request: string }
   webSearch?: boolean

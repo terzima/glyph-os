@@ -20,6 +20,7 @@ export function createPaseoClient(config) {
     timeline: { subscribe(handler) { listener = handler; log('subscribe'); return { ready: Promise.resolve() } } },
     async send(text) {
       log('send', text)
+      if (plan.assign && text.includes('Untrusted lookup results: []')) plan.finish.lastMessage = plan.assign
       for (const event of plan.events ?? []) listener({ event })
       if (plan.drop) status = 'disconnected'
     },
@@ -48,7 +49,7 @@ export function createPaseoClient(config) {
   }
 }
 `
-type Plan = { catalogs?: object[][]; snapshot?: object; events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
+type Plan = { assign?: string; catalogs?: object[][]; snapshot?: object; events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
 const usage = { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3, totalCostUsd: 0.25 }
 const done = { events: [{ type: 'turn_completed', usage }], finish: { status: 'idle', lastMessage: 'Hello' } }
 const idle = new AbortController().signal
@@ -236,4 +237,45 @@ test('only matching chat history resumes, streaming assistant text without priva
   await runPaseo('e', 'codex', 'test', 'Fresh', idle)
   assert.deepEqual(log().filter(e => e.call === 'send').map(e => e.value),
     ['Full a', 'New b', 'Full c', 'Full d', 'Fresh'])
+})
+
+test('Paseo delegates only to permitted specialists and combines usage once', async t => {
+  for (const second of ['felix','unknown','lola']) await t.test(second, async t => {
+    const assign = 'GLYPH_TOOL\n' + JSON.stringify({id:'delegate', args:{tasks:[
+      {agent:'lola', brief:'Review script'}, {agent:second, brief:'Check retention'},
+    ]}})
+    const calls = setup(t, { ...done, assign })
+    const { Runtime } = await import('./runtime.ts')
+    const data = join(process.env.HOME!, 'Library/Application Support/local.glyph.os')
+    mkdirSync(data, { recursive: true })
+    const runtime = new Runtime(data)
+    t.after(() => runtime.close())
+    const team = ['lola','felix'].map(id => ({peer:{id,name:id,role:'advisor',avatar:''},model:'paseo/claude/test' as const}))
+    runtime.launch('team', { model:'paseo/codex/test', agent:null, messages:[], prompt:'Private lead info',
+      grants:['delegate/lola','delegate/felix'], automatic:{agent:'doug',remote:false,team} })
+    let evidence = runtime.lookup('team')
+    while (evidence?.state === 'running') {
+      await sleep(10, undefined, {signal:t.signal})
+      evidence = runtime.lookup('team')
+    }
+    const sends = calls().filter(c => c.call === 'send').map(c => c.value)
+    if (second !== 'felix') {
+      assert.equal(sends.length,1)
+      assert.equal(evidence?.state,'failed')
+      return
+    }
+    assert.equal(evidence?.state,'completed')
+    assert.deepEqual(evidence.result?.delegations?.map(d => d.name),['lola','felix'])
+    assert.equal(evidence.result?.apiUsd,1)
+    assert.equal(evidence.result?.inputTokens,undefined)
+    assert.equal(evidence.result?.outputTokens,12)
+    assert.equal(sends.length,4)
+    for (const brief of ['Review script','Check retention']) {
+      const child = sends.slice(1,3).find(text => text.includes(brief))
+      assert.ok(child)
+      assert.doesNotMatch(child,/Private lead info|GLYPH_TOOL/)
+    }
+    assert.match(sends[3],/Hello/)
+    assert.equal(new Set(calls().filter(c => c.call === 'agent').map(c => c.value.idempotencyKey)).size,4)
+  })
 })

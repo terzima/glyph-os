@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Pressable, ScrollView, View } from 'react-native'
-import { modelLabel, providerFor, type Thread } from '../contracts'
+import { modelLabel, providerFor, type Message, type Thread } from '../contracts'
+import { Activity } from './Activity'
 import { draftText, type ClientState } from './connection'
 import { Avatar, Button, currentPage, Logo, Txt, useColors } from './ui'
 
@@ -11,9 +12,10 @@ type Props = {
   onOpen(threadId: string): void
   onNewChat(): void
   onSettings(): void
+  onCancel(message: Message): void
 }
 
-export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings }: Props) {
+export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings, onCancel }: Props) {
   const colors = useColors()
   const { agents, threads, messages } = state.snapshot!
   const [showArchived, setShowArchived] = useState(false)
@@ -26,7 +28,7 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
     if (draft) return `Draft: ${draft}`
     const last = messages.filter((message) => message.threadId === thread.id).at(-1)
     if (last?.status === 'queued' || last?.status === 'running') return 'Replying…'
-    return last?.text
+    return last?.role === 'assistant' ? last.text.slice(0, 300).replace(/^#{1,6} +/gm, '').replace(/(\*\*|~~|`)/g, '') : last?.text
   }
 
   const row = (thread: Thread, name: string, testID: string, fallback: string, lead: ReactNode) => {
@@ -78,7 +80,7 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
         <Button label="Settings" icon="settings" iconOnly tone="muted" testID="open-settings" onPress={onSettings} />
         <Button label="New chat" icon="plus" iconOnly tone="accent" kind="soft" testID="new-chat" onPress={onNewChat} />
       </View>
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 10, paddingTop: 8, paddingBottom: 24 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 10, paddingTop: 8, paddingBottom: 24 }}>
         <View style={{ gap: 2 }} testID="agent-list">
           {agents.map((agent, index) => {
             const dm = threads.find((thread) => thread.kind === 'dm' && thread.agentId === agent.id)
@@ -97,6 +99,7 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
           </View>
         ) : null}
       </ScrollView>
+      <Activity state={state} onOpen={onOpen} onCancel={onCancel} />
     </>
   )
 }
