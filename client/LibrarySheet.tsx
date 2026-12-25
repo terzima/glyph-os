@@ -169,7 +169,11 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
     : unsupported.length ? `This agent’s tools can’t use ${namesOf(unsupported)}.`
       : !matching.length ? 'Choose documents or videos, not both.'
         : !eligible.length ? `Attach up to ${most(matching)} files${references.length ? ', counting references' : ''}.` : ''
-  const problem = auto ? autoProblem : !tool ? 'Choose a tool.'
+  const music = (name: string) => /\.(mp3|m4a|wav)$/i.test(name)
+  const tracks = picked.filter(f => music(f.name))
+  const problem = drafting && tracks.length && (tracks.length > 1 || tracks.length === picked.length)
+    ? 'Select video clips and up to one music track.'
+    : auto ? autoProblem : !tool ? 'Choose a tool.'
     : revising && !same(picked, selection.files) ? 'This draft’s source footage changed, so it can’t be revised. Close Library and remove the revision to start again.'
     : !picked.length ? drafting ? 'Choose at least one clip to edit.' : 'Choose at least one file.'
       : unsupported.length ? `${tool.label} can’t use ${namesOf(unsupported)}.`
@@ -194,8 +198,10 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
     else if (revision) setPicked(tool?.limit === 1 ? [{ name, revision }] : [...picked, { name, revision }])
   }
 
+  const clips = picked.filter(f => !music(f.name))
   const summary = !drafting ? `${picked.length} selected`
-    : `${picked.length} ${picked.length === 1 ? 'clip' : 'clips'} to edit: ${namesOf(picked)}`
+    : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} to edit: ${namesOf(clips)}`
+      + (tracks.length ? `\nMusic: ${namesOf(tracks)}` : '')
       + (references.length ? `\n${references.length} for reference only: ${namesOf(references)}` : '')
   // Sharing was agreed for one exact selection, so any change asks again.
   const unchanged = tool?.id === selection?.tool && info?.id === selection?.library && same(picked, selection?.files) && same(references, selection?.references ?? [])
@@ -284,8 +290,9 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
             const order = picked.findIndex(({ name }) => name === file.name) + 1
             const reference = references.findIndex(({ name }) => name === file.name) + 1
             const mark = order ? String(order) : reference ? `R${reference}` : ''
-            const role = reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
+            const role = order && music(file.name) ? 'Music track' : reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
             const blocked = mark ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
+              : drafting && adding === 'reference' && music(file.name) ? 'References must be videos'
               : auto ? autoBlock(file.name) : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
                 : tool && tool.limit > 1 && total >= tool.limit ? `Limit of ${tool.limit} reached` : ''
             return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

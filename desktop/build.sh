@@ -40,7 +40,7 @@ for dir in host contracts; do
     --exclude='*.sqlite*' --exclude='*.log' "$input/$dir" "$resources/"
 done
 mcp='[name="@modelcontextprotocol/client"]'
-(cd "$input" && npm query "$mcp, $mcp *") | "$node" -e '
+(cd "$input" && npm query "$mcp, $mcp *, [name^=\"@napi-rs/canvas\"]") | "$node" -e '
   for (const { location } of JSON.parse(require("fs").readFileSync(0))) console.log(location)' > "$stage/modules"
 [ -s "$stage/modules" ] || die "run npm ci first"
 rsync -ar --files-from="$stage/modules" --exclude='*.map' --exclude='*.d.ts' --exclude='*.d.mts' --exclude='*.d.cts' "$input/" "$resources/"
@@ -49,7 +49,7 @@ rsync -ar --files-from="$stage/modules" --exclude='*.map' --exclude='*.d.ts' --e
   trap 'rm -rf "$probe"' EXIT
   cp -R "$resources/package.json" "$resources/node_modules" "$probe/"
   cd "$probe"
-  "$node" --input-type=module -e 'await import("@modelcontextprotocol/client"); await import("@modelcontextprotocol/client/stdio")'
+  "$node" --input-type=module -e '(await import("@napi-rs/canvas")).createCanvas(1,1); await import("@modelcontextprotocol/client"); await import("@modelcontextprotocol/client/stdio")'
 )
 rsync -a --exclude=.DS_Store --exclude='*.map' "$input/dist/web/" "$resources/web/"
 

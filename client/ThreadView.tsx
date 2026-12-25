@@ -1,8 +1,9 @@
-import { useRef, useState, type ReactNode } from 'react'
-import { ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AccessibilityInfo, Platform, ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
 import { useDictation, type Speech } from './useDictation'
 import { modelLabel, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
 import { host, growingInput } from './platform'
+import { copyText } from './platformClipboard'
 import { Button, Txt, useColors } from './ui'
 
 export const COLUMN = { width: '100%', maxWidth: 780, alignSelf: 'center' } as const
@@ -66,11 +67,15 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, observed, usage, price, status].filter(Boolean).join(' · ')
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
+              {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
               {meta ? <Txt size={12} tone="muted" testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {result?.advice && <>
                 <Button label={(evidence === message.id ? 'Hide' : 'View') + ' advice · ' + result.advice.name + ' · ' + result.advice.model}
                   testID="consult-evidence" onPress={() => showEvidence(evidence === message.id ? undefined : message.id)} />
-                {evidence === message.id && <Txt selectable>{result.advice.text}</Txt>}
+                {evidence === message.id && <>
+                  <Txt selectable>{result.advice.text}</Txt>
+                  <CopyButton label={`Copy advice from ${result.advice.name}`} text={result.advice.text} testID={`copy-advice-${message.id}`} />
+                </>}
               </>}
               {result?.artifact?.revision ? <Button kind="soft" label="Review draft" testID="review-artifact"
                 onPress={() => onReview(result.artifact!)} /> : null}
@@ -82,6 +87,7 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
         })}
         {pending.map(({ id, text }) => (
           <Bubble key={id} testID={`pending-${id}`} mine author="You" text={text}>
+            <CopyButton label="Copy message" text={text} testID={`copy-${id}`} />
             <Txt size={12} tone="muted">{offline ? 'Waiting to reconnect. Saved on this device.' : 'Sending…'}</Txt>
           </Bubble>
         ))}
@@ -91,6 +97,27 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
 }
 
 const compact = { minHeight: 32, minWidth: 32, paddingHorizontal: 6 }
+
+function CopyButton({ label, text, testID }: { label: string; text: string; testID: string }) {
+  const [outcome, setOutcome] = useState<{ copied: boolean }>()
+  useEffect(() => {
+    if (!outcome) return
+    const timer = setTimeout(() => setOutcome(undefined), outcome.copied ? 2000 : 6000)
+    return () => clearTimeout(timer)
+  }, [outcome])
+  const words = !outcome ? '' : outcome.copied ? 'Copied' : 'Couldn’t copy. Try again or select the text.'
+  // iOS has no live regions.
+  useEffect(() => {
+    if (words && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(words)
+  }, [words])
+  const copy = () => copyText(text).then(() => setOutcome({ copied: true }), () => setOutcome({ copied: false }))
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>
+      <Button label={label} icon={outcome?.copied ? 'check' : 'copy'} iconOnly tone="muted" testID={testID} hitSlop={6} onPress={copy} style={compact} />
+      <Txt role="status" aria-live="polite" size={12} tone="muted" testID={`${testID}-status`} style={{ flexShrink: 1 }}>{words}</Txt>
+    </View>
+  )
+}
 
 function Bubble({ mine, author, text, testID, children }: { mine: boolean; author: string; text: string; testID: string; children?: ReactNode }) {
   const colors = useColors()

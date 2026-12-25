@@ -23,7 +23,7 @@ export function Txt({ tone = 'ink', size = 14, weight = '400', style, ...props }
   return <Text {...props} style={[{ color: colors[tone], fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: weight }, style]} />
 }
 
-export type IconName = 'plus' | 'close' | 'back' | 'up' | 'down' | 'mic' | 'stop' | 'settings' | 'forward'
+export type IconName = 'plus' | 'close' | 'back' | 'up' | 'down' | 'mic' | 'stop' | 'settings' | 'forward' | 'copy' | 'check'
 export function Icon({ name, color, size = 18 }: { name: IconName; color: string; size?: number }) {
   const bar = (width: number, rotate = '0deg', extra: ViewStyle = {}) => (
     <View style={[{ position: 'absolute', width, height: 1.8, borderRadius: 1, backgroundColor: color, transform: [{ rotate }] }, extra]} />
@@ -44,6 +44,11 @@ export function Icon({ name, color, size = 18 }: { name: IconName; color: string
       {bar(size*.2, '90deg', { top:size*.86 })}
     </>,
     stop: <View style={{ width: size * 0.6, height: size * 0.6, borderRadius: 2, backgroundColor: color }} />,
+    copy: <>
+      <View style={{ position: 'absolute', top: size * 0.1, left: size * 0.1, width: size * 0.55, height: size * 0.55, borderRadius: size * 0.14, borderWidth: 1.6, borderColor: color, opacity: 0.55 }} />
+      <View style={{ position: 'absolute', top: size * 0.33, left: size * 0.33, width: size * 0.55, height: size * 0.55, borderRadius: size * 0.14, borderWidth: 1.6, borderColor: color }} />
+    </>,
+    check: <View style={{ width: size * 0.38, height: size * 0.7, marginTop: -size * 0.14, borderRightWidth: 1.8, borderBottomWidth: 1.8, borderColor: color, transform: [{ rotate: '45deg' }] }} />,
     settings: [0.2, 0.5, 0.8].map((top, i) => (
       <View key={top} style={{ position: 'absolute', top: size * top - 1, left: 1, right: 1, height: 1.8, backgroundColor: color, borderRadius: 1 }}>
         <View style={{ position: 'absolute', top: -1.8, left: i === 1 ? '62%' : '18%', width: 5.4, height: 5.4, borderRadius: 3, backgroundColor: color }} />
@@ -87,15 +92,17 @@ type ButtonProps = {
   iconOnly?: boolean
   tone?: keyof Colors
   disabled?: boolean
+  /** Extends the touch area of a compact button on native. */
+  hitSlop?: number
   children?: ReactNode
   style?: StyleProp<ViewStyle>
 }
-export function Button({ onPress, label, testID, kind = 'plain', icon, iconOnly, tone, disabled, children, style }: ButtonProps) {
+export function Button({ onPress, label, testID, kind = 'plain', icon, iconOnly, tone, disabled, hitSlop, children, style }: ButtonProps) {
   const colors = useColors()
   const ink = tone ?? (kind === 'primary' ? 'onHot' : 'ink')
   return (
     <Pressable
-      role="button" aria-label={label} testID={testID} disabled={disabled} onPress={onPress}
+      role="button" aria-label={label} testID={testID} disabled={disabled} hitSlop={hitSlop} onPress={onPress}
       style={(state) => {
         const lit = state.pressed || (state as { hovered?: boolean }).hovered
         return [

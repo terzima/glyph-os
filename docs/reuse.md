@@ -1,8 +1,8 @@
 # Reuse register
 
-Native clients use pinned MIT Expo modules for Files (document-picker), Photos (image-picker), disk-backed upload (file-system), foreground transfers (keep-awake) and microphone capture (audio). Keep uploads in the foreground and verify cancellation, temporary-copy cleanup and original preservation when upgrading.
+Native clients use pinned MIT Expo modules for Files (document-picker), Photos (image-picker), disk-backed upload (file-system), foreground transfers (keep-awake) microphone capture (audio) and message copying (clipboard). Keep uploads in the foreground and verify cancellation, temporary-copy cleanup and original preservation when upgrading.
 
-The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed.
+The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed. The host bundles MIT-licensed @napi-rs/canvas to draw text into transparent images because the installed FFmpeg lacks text filters. The build checks the native module in isolation.
 
 No upstream application code has been adopted or vendored in the product repository. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.
 

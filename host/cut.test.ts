@@ -189,3 +189,21 @@ test('cancelling stops the encoder and removes partial work', { skip }, async ()
   assert.deepEqual(readdirSync(folder).sort(), files)
   assert.ok(!execFileSync('/bin/ps', ['-axo', 'args='], { encoding: 'utf8' }).includes(work))
 })
+
+test('timed text appears and clears on the output timeline', { skip }, async () => {
+  const overlays = [
+    { kind: 'title', text: 'Title & <text>', start: 0.2, end: 0.6 },
+    { kind: 'caption', text: 'Spoken words', start: 0.4, end: 0.8 },
+  ]
+  const plan = { aspect: 'vertical', clips: [{ source: 1, start: 0, end: 1 }], overlays }
+  ffmpeg('-i', 'wide.mov', '-vn', '-c:a', 'pcm_s16le', 'bed.wav')
+  const { name } = await renderCut(folder, ['flat.mp4'], { ...plan, musicVolume: 0.2 }, signal, 'bed.wav')
+  assert.ok(peak(name, 0.1, 0.4) > 100, 'the silent video picked up the attached track')
+  await assert.rejects(renderCut(folder, ['wide.mov'], { ...plan, musicVolume: 0.2 }, signal), { status: 400 })
+  const visible = (at: number, y: number) => ffmpeg('-ss', String(at), '-i', name, '-frames:v', '1',
+    '-vf', 'crop=900:160:90:' + y, '-pix_fmt', 'gray', '-f', 'rawvideo', '-').some(v => v > 200)
+  assert.deepEqual([0.1, 0.5, 0.9].map(at => [visible(at, 280), visible(at, 1400)]),
+    [[false, false], [true, true], [false, false]])
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, name.replace('.mp4', '.json')), 'utf8')).overlays, overlays)
+  await assert.rejects(renderCut(folder, ['wide.mov'], { ...plan, overlays: [...overlays, overlays[0]] }, signal), { status: 400 })
+})

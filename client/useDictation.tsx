@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
+import { DictationMeter } from './DictationMeter'
 import { useDictationRecorder } from './DictationRecorder'
 import { Button, Txt } from './ui'
 
@@ -114,6 +115,7 @@ export function useDictation(speech: Speech, onDictated: (words: string) => void
     disabled={!capturing && (active || !!audio)} onPress={() => void (capturing ? stop() : start())} />
   const feedback = active || audio || note ? <View style={{paddingHorizontal:9}}>
     {note ? <Txt role="alert" testID="dictation-note">{note}</Txt> : null}
+    {phase === 'recording' && <DictationMeter level={recorder.level} />}
     <View style={{flexDirection:'row', alignItems:'center', gap:6}}>
       {status ? <Txt role="status" testID="dictation-status" size={14} style={{flex:1}}>{status}</Txt> : null}
       {phase === 'recording' && <Button label="Pause" testID="dictation-pause" onPress={pause} />}

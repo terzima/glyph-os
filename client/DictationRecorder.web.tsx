@@ -1,7 +1,25 @@
 import { useEffect, useRef } from 'react'
 import type { DictationRecorder } from './DictationRecorder'
 
-type Session = { stream: MediaStream; recorder: MediaRecorder; chunks: Blob[] }
+type Meter = { context: AudioContext; analyser: AnalyserNode; samples: Float32Array<ArrayBuffer> }
+type Session = { stream: MediaStream; recorder: MediaRecorder; chunks: Blob[]; meter: Meter | null }
+
+// Recording works without a meter, so failing to open one is not an error.
+function openMeter(stream: MediaStream): Meter | null {
+  let context: AudioContext | undefined
+  try {
+    context = new AudioContext()
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 4096
+    // Not connected to the speakers, which would play the microphone back.
+    context.createMediaStreamSource(stream).connect(analyser)
+    void context.resume().catch(() => {})
+    return { context, analyser, samples: new Float32Array(analyser.fftSize) }
+  } catch {
+    void context?.close().catch(() => {})
+    return null
+  }
+}
 
 export function useDictationRecorder(onInterrupted: () => void): DictationRecorder {
   const interrupted = useRef(onInterrupted)
@@ -12,6 +30,7 @@ export function useDictationRecorder(onInterrupted: () => void): DictationRecord
   const listen = (on: boolean) => session.current?.stream.getTracks().forEach(track => { track.enabled = on })
   const release = () => {
     session.current?.stream.getTracks().forEach(track => track.stop())
+    void session.current?.meter?.context.close().catch(() => {})
     session.current = null
   }
   const hold = () => {
@@ -51,8 +70,9 @@ export function useDictationRecorder(onInterrupted: () => void): DictationRecord
         recorder.ondataavailable = event => chunks.push(event.data)
         // An unplugged microphone ends the recorder by itself.
         recorder.addEventListener('stop', () => { if (session.current?.recorder === recorder) interrupted.current() })
-        session.current = { stream, recorder, chunks }
+        session.current = { stream, recorder, chunks, meter: null }
         recorder.start()
+        session.current.meter = openMeter(stream)
       } catch {
         stream.getTracks().forEach(track => track.stop())
         session.current = null
@@ -67,7 +87,16 @@ export function useDictationRecorder(onInterrupted: () => void): DictationRecord
       if (session.current?.recorder.state !== 'paused') return false
       listen(true)
       session.current.recorder.resume()
+      // The system can suspend audio while paused.
+      void session.current.meter?.context.resume().catch(() => {})
       return true
+    },
+    level() {
+      const meter = session.current?.meter
+      if (meter?.context.state !== 'running') return null
+      meter.analyser.getFloatTimeDomainData(meter.samples)
+      const power = meter.samples.reduce((sum, sample) => sum + sample * sample, 0) / meter.samples.length
+      return 10 * Math.log10(power)
     },
     async stop() {
       const { recorder, chunks } = session.current!

@@ -28,7 +28,7 @@ else if (process.argv[2] === 'exec') {
   const prompt = fs.readFileSync(0, 'utf8')
   fs.writeFileSync(process.env.HOME + '/prompt', prompt)
   if (prompt.includes('Assess only the headline')) fs.writeFileSync(process.env.HOME + '/specialist', prompt)
-  const text = prompt.includes('GLYPH_CUT') && prompt.includes('Now render') ? 'GLYPH_CUT' + String.fromCharCode(10) + JSON.stringify({aspect:'square',clips:[{source:1,start:0,end:0.5}]})
+  const text = prompt.includes('GLYPH_CUT') && prompt.includes('Now render') ? 'GLYPH_CUT' + String.fromCharCode(10) + JSON.stringify({aspect:'square',clips:[{source:1,start:0,end:0.5}],musicVolume:0.1,overlays:[{kind:'title',text:'Hello',start:0,end:0.4}]})
     : prompt.includes('Revise the following cut') ? JSON.stringify({aspect:'vertical',clips:[{source:1,start:0.1,end:0.5}]})
     : prompt.includes('Plan a first cut') ? JSON.stringify({aspect:'vertical',clips:[{source:1,start:0,end:0.5}]})
     : prompt.includes('Read this brief') ? prompt.includes('New question') ? 'Third reply' : 'Brief reply' : 'Synthetic CLI reply'
@@ -177,6 +177,11 @@ test('J01 / J02: review the exact handoff to a signed-in CLI', { timeout: 30000 
   await ui('send-live').click()
   const command = (await liveRequest).postDataJSON()
   await page.getByText('Synthetic CLI reply', { exact: true }).first().waitFor()
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => {window.copied = text}}}))
+  const reply = (await state()).messages.find(m => m.text === 'Synthetic CLI reply')
+  await ui('copy-' + reply.id).click()
+  await page.getByText('Copied', {exact:true}).waitFor()
+  assert.equal(await page.evaluate(() => window.copied), reply.text)
   const prompt = await readFile(join(home, 'prompt'), 'utf8')
   assert.ok(preview.includes(prompt))
   assert.equal((await state()).messages.find(m => m.text === 'Synthetic CLI reply').result.inputTokens, 42)
@@ -369,8 +374,10 @@ test('Lola answers and then renders from the same attachment without choosing a 
   await ui('attach-files').click()
   const folder = await ui('library-folder').innerText()
   execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=yellow:s=160x120:r=30:d=1','-c:v','libx264',join(folder,'Scene.mp4')])
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','anullsrc','-t','1',join(folder,'Bed.wav')])
   await ui('library-refresh').click()
   await ui('library-file-Scene.mp4').click()
+  await ui('library-file-Bed.wav').click()
   await ui('library-use').click()
   await ui('keep-files').click()
   await ui('composer').fill('How long is this?')
@@ -378,10 +385,14 @@ test('Lola answers and then renders from the same attachment without choosing a 
   await ui('conversation').getByText('Synthetic CLI reply', {exact:true}).first().waitFor()
   assert.equal((await state()).messages.at(-1).result.artifact, undefined)
   assert.doesNotMatch(await readFile(join(home,'prompt'),'utf8'), /Live web search is available/)
-  await ui('composer').fill('Now render the first half second square')
+  await ui('composer').fill('Now render the first half second square with a Hello title and background track')
   await ui('send').click()
   await ui('review-artifact').waitFor()
-  assert.equal((await state()).messages.at(-1).result.artifact.sources[0].name, 'Scene.mp4')
+  const {artifact} = (await state()).messages.at(-1).result
+  assert.deepEqual(artifact.sources.map(f => f.name), ['Scene.mp4', 'Bed.wav'])
+  const edit = JSON.parse(await readFile(join(folder, artifact.name.replace('.mp4','.json')), 'utf8'))
+  assert.equal(edit.music.file, 'Bed.wav')
+  assert.equal(edit.overlays[0].text, 'Hello')
 })
 
 test('A new contact has portable instructions and survives reload', {timeout: 45000}, async t => {
@@ -669,6 +680,13 @@ test('Dictation inserts reviewed words without sending a chat', {timeout:20000},
     await route.fulfill({json:{text:'First draft'}})
   })
   await page.evaluate(() => {
+    window.AudioContext = class {
+      state = 'running'
+      createAnalyser(){return {getFloatTimeDomainData(samples){samples.fill(0.2)}}}
+      createMediaStreamSource(){return {connect(){}}}
+      async resume(){}
+      async close(){window.meterClosed = true}
+    }
     const track = {stop(){ window.stopped = true }}
     navigator.mediaDevices.getUserMedia = async () => ({getTracks:()=>[track]})
     window.MediaRecorder = class extends EventTarget {
@@ -688,10 +706,11 @@ test('Dictation inserts reviewed words without sending a chat', {timeout:20000},
   await ui('composer').fill('Plan')
   await ui('dictate').click()
   await ui('dictation-pause').waitFor()
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="dictation-waveform"]')?.getAttribute('aria-valuenow')) > 0)
   assert.equal(await ui('send').isDisabled(), true)
   await ui('dictate').click()
   await page.getByText('Transcribing…').waitFor()
-  assert.equal(await page.evaluate(()=>window.stopped),true)
+  assert.equal(await page.evaluate(()=>window.stopped && window.meterClosed),true)
   await ui('composer').fill('Plan for today')
   finish()
   await ui('dictation-status').waitFor({state:'hidden'})

@@ -10,6 +10,8 @@ export type DictationRecorder = {
   pause(): void
   /** False when the system ended the recording. What was captured can still be stopped and used. */
   resume(): boolean
+  /** Current loudness in decibels, where 0 is the loudest. Null when it cannot be measured. */
+  level(): number | null
   /** The recording stays readable until the next start, discard or unmount. */
   stop(): Promise<Blob>
   /** Turns the microphone off and deletes the recording. */
@@ -17,7 +19,7 @@ export type DictationRecorder = {
 }
 
 const options: RecordingOptions = {
-  extension: '.m4a', sampleRate: 44100, numberOfChannels: 1, bitRate: 64000,
+  extension: '.m4a', sampleRate: 44100, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: true,
   android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
   ios: { outputFormat: IOSOutputFormat.MPEG4AAC, audioQuality: AudioQuality.MEDIUM },
   web: {},
@@ -86,6 +88,10 @@ export function useDictationRecorder(onInterrupted: () => void): DictationRecord
     resume() {
       try { recorder.record() } catch { return false }
       return recording.current = recorder.getStatus().isRecording
+    },
+    level() {
+      if (!recording.current) return null
+      try { return recorder.getStatus().metering ?? null } catch { return null }
     },
     async stop() {
       recording.current = false

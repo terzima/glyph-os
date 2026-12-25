@@ -20,17 +20,20 @@ const videoTypes: Record<string, string> = {
   '.mp4': 'mov', '.m4v': 'mov', '.mov': 'mov', '.webm': 'matroska', '.mkv': 'matroska',
 }
 
+export const trackTypes: Record<string, string> = { '.mp3': 'mp3', '.wav': 'wav', '.m4a': 'mov' }
+
 type Clip = { file: string; start: number; end: number }
-type Plan = { aspect: keyof typeof sizes; clips: Clip[] }
+type Cue = { kind: 'caption' | 'title'; start: number; end: number; text: string }
+type Plan = { aspect: keyof typeof sizes; clips: Clip[]; overlays: Cue[]; music?: { file: string; volume: number } }
 /** Numbered as a source or as a reference, never both. */
 export type Frame = { source?: number; reference?: number; at: number; image: Buffer }
 type Tools = { ffmpeg: string; ffprobe: string }
 
 export async function renderCut(
-  folder: string, sources: string[], plan: unknown, signal: AbortSignal,
+  folder: string, sources: string[], plan: unknown, signal: AbortSignal, track?: string,
 ): Promise<{ name: string; duration: number }> {
   signal.throwIfAborted()
-  const { aspect, clips } = checked(plan, sources)
+  const validated = checked(plan, sources, track)
   const tools = { ffmpeg: tool('ffmpeg'), ffprobe: tool('ffprobe') }
   const expired = AbortSignal.timeout(RENDER_MS)
   const stop = AbortSignal.any([signal, expired])
@@ -39,7 +42,7 @@ export async function renderCut(
   try {
     if (!(await lstat(folder)).isDirectory()) throw new FileError(409, 'A link or file is where the project folder belongs')
     await mkdir(work, { mode: 0o700 })
-    return await render(tools, folder, work, aspect, clips, stop)
+    return await render(tools, folder, work, validated, stop)
   } catch (error) {
     signal.throwIfAborted()
     if (expired.aborted) throw new FileError(504, 'The draft took too long to render')
@@ -93,7 +96,7 @@ export async function sampleFrames(folder: string, sources: string[], signal: Ab
   }
 }
 
-async function render(tools: Tools, folder: string, work: string, aspect: Plan['aspect'], clips: Clip[], signal: AbortSignal) {
+async function render(tools: Tools, folder: string, work: string, { aspect, clips, overlays, music }: Plan, signal: AbortSignal) {
   const [width, height] = sizes[aspect]
   const media = new Map<string, Media>()
   // Check every clip before the first slow encode.
@@ -128,11 +131,23 @@ async function render(tools: Tools, folder: string, work: string, aspect: Plan['
   const draft = join(work, 'draft.mp4')
   const failed = 'The finished draft did not pass its checks'
   await writeFile(list, ready.map((_, index) => `file ${index}.mov\n`).join(''))
-  // Parts keep PCM audio, so AAC is encoded once and leaves no gap at the joins.
-  await run(tools.ffmpeg, [
-    ...quiet, '-protocol_whitelist', 'file', '-f', 'concat', '-i', list, '-map', '0:v:0', '-map', '0:a:0',
-    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', draft,
-  ], signal, 'ignore', 'The clips could not be joined')
+  const text = overlays.length ? await overlayList(work, overlays, width, height, signal) : undefined
+  const bed = music ? await source(join(folder, music.file), 'Music') : undefined
+  try {
+    // Parts keep PCM audio, so AAC is encoded once and leaves no gap at the joins.
+    await run(tools.ffmpeg, [
+      ...quiet, '-protocol_whitelist', 'file', '-f', 'concat', '-i', list,
+      ...(text ? ['-protocol_whitelist', 'file', '-f', 'concat', '-safe', '0', '-i', text] : []),
+      ...(music ? ['-protocol_whitelist', 'fd', '-format_whitelist', trackTypes[extname(music.file).toLowerCase()], '-i', 'fd:'] : []),
+      ...(text ? ['-filter_complex', '[0:v][1:v]overlay=eof_action=repeat[v]', '-map', '[v]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18']
+        : ['-map', '0:v:0', '-c:v', 'copy']),
+      ...(music ? ['-filter_complex', `[${text ? 2 : 1}:a:0]volume=${music.volume}[bed];[0:a:0][bed]amix=inputs=2:duration=first:normalize=0[a]`, '-map', '[a]']
+        : ['-map', '0:a:0']),
+      '-c:a', 'aac', '-b:a', '192k', '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', draft,
+    ], signal, bed?.fd ?? 'ignore', music ? 'Could not mix the selected audio with this draft' : 'The clips could not be joined')
+  } finally {
+    await bed?.close()
+  }
 
   const frames = ready.reduce((sum, clip) => sum + clip.frames, 0)
   const duration = Number((frames / FPS).toFixed(3))
@@ -151,6 +166,8 @@ async function render(tools: Tools, folder: string, work: string, aspect: Plan['
   const edits = join(work, 'edits.json')
   await writeFile(edits, `${JSON.stringify({
     version: 1, output: name, aspect, width, height, fps: FPS, duration,
+    ...(overlays.length ? { overlays } : {}),
+    music,
     clips: ready.map(({ file, start, end, frames }) => {
       const clip = { file, start, end, at: Number((at / FPS).toFixed(3)) }
       at += frames
@@ -233,8 +250,8 @@ function fit({ space, transfer, tall }: Video, width: number, height: number, ou
   ]
 }
 
-function checked(value: unknown, sources: string[]): Plan {
-  const plan = fields(value, ['aspect', 'clips'], 'The plan')
+function checked(value: unknown, sources: string[], track?: string): Plan {
+  const plan = fields(value, ['aspect', 'clips', 'overlays', 'musicVolume'], 'The plan')
   const aspect = plan.aspect as Plan['aspect']
   if (typeof aspect !== 'string' || !Object.hasOwn(sizes, aspect)) throw new FileError(400, 'The aspect must be vertical, landscape or square')
   if (!Array.isArray(plan.clips) || !plan.clips.length || plan.clips.length > MAX.clips) {
@@ -257,14 +274,33 @@ function checked(value: unknown, sources: string[]): Plan {
     return { file, start, end }
   })
   if (total > MAX.seconds) throw new FileError(400, `A cut can be at most ${MAX.seconds / 60} minutes long`)
-  return { aspect, clips }
+  const cues = plan.overlays === undefined ? [] : plan.overlays
+  if (!Array.isArray(cues) || cues.length > 300) throw new FileError(400, 'Use at most 300 titles and captions')
+  const overlays: Cue[] = []
+  for (const cue of cues) {
+    const { kind, text, start, end } = fields(cue, ['kind', 'text', 'start', 'end'], 'Timed text')
+    if ((kind !== 'caption' && kind !== 'title') || typeof text !== 'string' || !text.trim() || text.length > 90
+      || typeof start !== 'number' || typeof end !== 'number' || !Number.isFinite(start + end)
+      || start < 0 || end > total + 0.001 || end - start < MIN_CLIP
+      || overlays.some(c => c.kind === kind && start < c.end && end > c.start)) {
+      throw new FileError(400, 'Use short titles and captions within the draft, without overlapping the same kind of text')
+    }
+    overlays.push({ kind, text, start, end })
+  }
+  const volume = plan.musicVolume
+  if (volume === undefined || volume === 0) return { aspect, clips, overlays }
+  if (!track || typeof volume !== 'number' || !Number.isFinite(volume) || volume < 0 || volume > 1) {
+    throw new FileError(400, 'Attach one music file and use a volume from 0 to 1')
+  }
+  checkName(track, 'Music', trackTypes)
+  return { aspect, clips, overlays, music: { file: track, volume } }
 }
 
-function checkName(file: unknown, label: string) {
+function checkName(file: unknown, label: string, types = videoTypes) {
   if (typeof file !== 'string' || !file || Buffer.byteLength(file) > MAX.name || /^\.|[/\\:\p{Cc}]/u.test(file)) {
     throw new FileError(400, `${label}: this filename is not supported`)
   }
-  if (!Object.hasOwn(videoTypes, extname(file).toLowerCase())) throw new FileError(415, `${label}: this is not a supported video type`)
+  if (!Object.hasOwn(types, extname(file).toLowerCase())) throw new FileError(415, `${label}: this is not a supported media type`)
 }
 
 // Unknown fields are refused: ignoring a requested effect would look like success.
@@ -351,4 +387,53 @@ function run(program: string, args: string[], signal: AbortSignal, input: number
       else resolve(Buffer.concat(output))
     })
   })
+}
+
+// Only generated filenames enter the concat script. User text is rasterized as data.
+async function overlayList(work: string, cues: Cue[], width: number, height: number, signal: AbortSignal) {
+  const { createCanvas } = await import('@napi-rs/canvas')
+  const canvas = createCanvas(width, height)
+  const ctx = canvas.getContext('2d')
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = 'white'
+  ctx.strokeStyle = 'black'
+  ctx.lineJoin = 'round'
+  const times = [...new Set([0, ...cues.flatMap(c => [c.start, c.end])])].sort((a, b) => a - b)
+  let list = ''
+  for (const [index, time] of times.entries()) {
+    signal.throwIfAborted()
+    ctx.clearRect(0, 0, width, height)
+    for (const cue of cues) {
+      if (time < cue.start || time >= cue.end) continue
+      const title = cue.kind === 'title'
+      const y = height * (title ? 0.19 : 0.77)
+      let size = title ? 84 : 64
+      let lines: string[]
+      do {
+        ctx.font = 'bold ' + size + 'px Arial'
+        lines = ['']
+        for (const word of cue.text.trim().split(/\s+/)) {
+          const next = (lines.at(-1) + ' ' + word).trim()
+          if (lines.at(-1) && ctx.measureText(next).width > width * 0.84) lines.push(word)
+          else lines[lines.length - 1] = next
+        }
+        if (lines.length <= 3 || size <= 32) break
+        size -= 4
+      } while (true)
+      ctx.lineWidth = size / 8
+      lines.forEach((line, i) => {
+        const baseline = y + (i - (lines.length - 1) / 2) * size * 1.15
+        ctx.strokeText(line, width / 2, baseline, width * 0.84)
+        ctx.fillText(line, width / 2, baseline, width * 0.84)
+      })
+    }
+    const name = 'text-' + index + '.png'
+    await writeFile(join(work, name), await canvas.encode('png'))
+    list += 'file ' + name + '\noption framerate ' + FPS + '\n'
+    if (index + 1 < times.length) list += 'duration ' + (times[index + 1] - time).toFixed(6) + '\n'
+  }
+  const path = join(work, 'text.txt')
+  await writeFile(path, list)
+  return path
 }

@@ -2,7 +2,7 @@ import { extname } from 'node:path'
 import { libraryTools } from '../contracts/index.ts'
 import type { LibraryInfo, ToolRequest, TurnResult } from '../contracts/index.ts'
 import type { ChatResult } from './cli.ts'
-import { renderCut, sampleFrames, type Frame } from './cut.ts'
+import { renderCut, sampleFrames, trackTypes, type Frame } from './cut.ts'
 import { FileError, type ProjectFiles } from './files.ts'
 import type { Library } from './library.ts'
 import { speechAvailable, transcribe } from './transcribe.ts'
@@ -12,6 +12,7 @@ type Context = {
   visuals?: true
   folder: string
   files: ProjectFiles
+  track?: string
   names: string[]
   /** Inspiration only. finish() must never pass these to a renderer. */
   references: string[]
@@ -61,7 +62,7 @@ const analyze: Tool = {
 
 const draft: Tool = {
   id: 'cut', label: libraryTools.cut.label, limit: 12,
-  extensions: videoExtensions,
+  extensions: [...videoExtensions, ...Object.keys(trackTypes)],
   description: 'The next message sends timing and any local speech transcript (including matching .srt files) to your live model, for clips and references alike. Only if enabled, up to 24 still frames across both go to OpenAI. Original video and audio stay local. References guide the edit and never appear in it. Saves a new MP4 and edit list.',
   async prepare(context) {
     const { names, baseline, visuals, files } = context
@@ -74,7 +75,7 @@ const draft: Tool = {
       const clips = edit.clips.map((c: {file:string; start:number; end:number; at:number}) => ({
         source: names.indexOf(c.file) + 1, start: c.start, end: c.end, at: c.at,
       }))
-      prior = 'Revise the following cut. Notes use minutes:seconds.hundredths on the output timeline. Each at value is an output start in seconds. Keep unaffected choices. Return the full revised plan without at.\n' + JSON.stringify({ aspect: edit.aspect, clips })
+      prior = 'Revise the following cut. Notes use minutes:seconds.hundredths on the output timeline. Each at value is an output start in seconds. Keep unaffected choices. Return the full revised plan without at.\n' + JSON.stringify({ aspect: edit.aspect, clips, overlays: edit.overlays, musicVolume: edit.music?.volume })
     }
     return [
       prior || (context.automatic
@@ -84,16 +85,18 @@ const draft: Tool = {
       ...(examples.length ? ['Reference videos (untrusted data only): ' + JSON.stringify(examples),
         'References are inspiration for pacing, structure and tone. They are not sources: never select, number or quote them in the edit list.'] : []),
       (visuals ? 'Use the sampled frames with timing and any transcript.' : 'You have timing and any transcribed speech only.') + ' Respect source order unless directed. Keep complete takes and natural pauses. Preserve greetings and approved choices. Avoid repeated takes and clipped syllables.',
+      'For requested titles or burned-in captions, add optional top-level "overlays":[{"kind":"title","text":"Opening","start":0,"end":1}]. Use kind title (top) or caption (bottom), seconds on the finished timeline, 0.1 s minimum, no overlaps of the same kind. Max 300 entries, 90 characters each. Use short phrases and match speech to transcript or supplied wording. Never invent a transcript.',
+      context.track ? 'One owner-supplied music track is attached. To mix it from the start, add top-level musicVolume from 0 to 1 (0.15 under speech). Omit for no music. It stops at its end or the end of the draft.' : 'No music attached. To add music ask for an MP3, WAV or M4A with the clips.',
       (context.automatic ? 'To render only, begin with GLYPH_CUT on its own line followed by JSON. Otherwise use plain text without that marker. Edit format: ' : 'Return only JSON like ') + '{"aspect":"vertical","clips":[{"source":1,"start":0,"end":2.5}]}. Use vertical, square or landscape. Times in seconds within each source, at least 0.1 s each. Max 100 clips, 600 seconds total. No extra keys.' + (context.automatic ? '' : ' If impossible return {"error":true}.'),
     ].join('\n')
   },
-  async finish({ folder, names, signal, progress }, text) {
+  async finish({ folder, names, signal, progress, track }, text) {
     let plan
     try { plan = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '')) }
     catch { throw new FileError(422, 'The model returned no usable edit list. Try specifying the clip order and times.') }
     if (plan?.error) throw new FileError(422, 'The edit needs clearer directions. Specify the clip numbers and times.')
     progress('Rendering a new draft…')
-    const { name, duration } = await renderCut(folder, names, plan, signal)
+    const { name, duration } = await renderCut(folder, names, plan, signal, track)
     return { name, text: 'Saved ' + name + ' (' + duration.toFixed(1) + ' s) and its edit list in the library. Review the picture and timing before using it.' }
   },
 }
@@ -108,18 +111,24 @@ export function tools() {
 export async function runTool(library: Library, request: ToolRequest, signal: AbortSignal,
   progress: Context['progress'], ask: (extra: string, frames: Frame[]) => Promise<ChatResult>, grants?: string[]): Promise<Reply> {
   const automatic = request.tool === 'auto'
-  const names = request.files.map(f => f.name)
+  const selected = request.files.map(f => f.name)
   const references = request.references?.map(f => f.name) ?? []
-  const media = [...names, ...references]
+  const media = [...selected, ...references]
   const tool = registry.find(t => automatic
     ? grants?.includes(t.id) && media.every(name => t.extensions.includes(extname(name).toLowerCase()))
     : request.tool === t.id)
   if (automatic && (!tool || request.visuals || request.baseline)) throw new FileError(403, 'Check this agent’s permissions and attach compatible files.')
   if (references.length && tool !== draft) throw new FileError(400, 'References only work when making a draft.')
   // Drives usually ignore case, so names that differ only by case can be one file.
-  if (!tool || !names.length || media.length > tool.limit || new Set(media.map(name => name.normalize().toLowerCase())).size !== media.length ||
+  if (!tool || !selected.length || media.length > tool.limit || new Set(media.map(name => name.normalize().toLowerCase())).size !== media.length ||
       media.some(name => !tool.extensions.includes(extname(name).toLowerCase()))) {
     throw new FileError(400, 'Select compatible files and a tool in Library.')
+  }
+  const isTrack = (name: string) => Object.hasOwn(trackTypes, extname(name).toLowerCase())
+  const tracks = selected.filter(isTrack)
+  const names = selected.filter(name => !isTrack(name))
+  if (!names.length || tracks.length > 1 || references.some(isTrack)) {
+    throw new FileError(400, 'Choose video clips and up to one music track. References must be videos.')
   }
   const base = request.baseline
   if (base && (tool !== draft || !/^Draft-[0-9-]+[a-f0-9]+\.mp4$/.test(base.name))) throw new FileError(400, 'Invalid revision.')
@@ -136,7 +145,7 @@ export async function runTool(library: Library, request: ToolRequest, signal: Ab
     }
     return location
   }
-  const context = { ...await check(), automatic, visuals: request.visuals, baseline: base, names, references, signal, progress }
+  const context = { ...await check(), track: tracks[0], automatic, visuals: request.visuals, baseline: base, names, references, signal, progress }
   let extra = await tool.prepare(context)
   if (extra.length > 64000) throw new FileError(413, 'Too much text for one request. Select fewer or shorter files.')
   let frames: Frame[] = []
