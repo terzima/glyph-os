@@ -1,5 +1,5 @@
 import { providerFor } from '../contracts'
-import type { MemoryImport, Consultation, Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
+import type { Execution, MemoryImport, Consultation, Memory, MemoryRef, Catalog, ToolRequest, LibraryInfo, HistoryMode, ProjectFile, Accounts, ProviderId, Command, Model, Receipt, Snapshot } from '../contracts'
 
 export type Host = { baseUrl: string; token: string }
 export type KeyValueStore = {
@@ -158,12 +158,12 @@ export class GlyphClient {
     this.syncDraftSoon(key)
   }
 
-  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest, fact?: MemoryRef, consult?: Consultation) {
+  send(threadId: string, model: Model, confirmedPrompt?: string, history?: HistoryMode, action?: ToolRequest, fact?: MemoryRef, consult?: Consultation, execution?: Execution) {
     const text = draftText(this.state, threadId).trim()
     if (!text) return
     this.dropQueuedDrafts(threadId)
     const seen = this.state.snapshot?.messages.filter((m) => m.threadId === threadId && m.role === 'user').length ?? 0
-    const id = this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact, consult }, { seen })
+    const id = this.enqueue({ type: 'send', threadId, text, model, confirmedPrompt, history, action, fact, consult, execution }, { seen })
     this.releaseDraft(threadId)
     return this.track(id)
   }

@@ -81,6 +81,12 @@ Preview and dispatch share the selection rule for active workspace, agent and pr
 
 Project asset links live with the thread. Each edit checks the collection version. Library access still validates the folder and exact file revisions at use. The prompt includes roles and counts, with filenames gated by inventory access. Project titles may derive from private messages and stay out of the prompt. Changing supplied context invalidates session reuse.
 
+## Project execution boundaries
+
+The host derives project paths from the thread. No client or model may provide a native working directory. A host-only per-agent grant and the reviewed per-send mode are both required. Paired devices can use an already granted Workspace mode. Full access is host-only. Native turns bypass automatic lookups and session reuse. No native work is replayed on startup. A successful provider reply proves only that it replied.
+
+Ordinary chat uses the existing bounded tool loop. Grants for new Markdown files, project media and proposed preferences are independent. The media catalog exposes numbered sources and references and delegates validation and rendering to the Library implementation. A saved asset selection version enters the reviewed prompt. Drafts use create-only writes. Memory proposals use the originating owner message and remain inactive until reviewed.
+
 ## Execution and recovery
 
 Ordinary Paseo chats checkpoint the daemon workspace and agent identifiers immediately before sending. A restarted writer subscribes to the existing turn and checks its provider, model, workspace and client message ID. It requires a live completion event and matching final text. Missing evidence leaves the reply unconfirmed. This path never resends a prompt. Tool runs and consultations have multiple steps and stay outside this recovery path.

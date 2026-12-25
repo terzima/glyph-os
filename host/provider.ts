@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Agent, Model, ToolRequest, TurnResult } from '../contracts/index.ts'
+import type { Execution, ProjectAssets, Agent, Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type PaseoCheckpoint = { agentId: string; workspaceId: string }
 export type RunInput = {
   checkpoint?(handle: PaseoCheckpoint): void
-  automatic?: { agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
+  execution?: { mode: Execution; folder: string }
+  automatic?: { projectFolder?: string; propose?(text: string): void; assets?: ProjectAssets; agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
   threadId?: string
   continuation?: { context: string; previous: string[]; request: string }
   webSearch?: boolean

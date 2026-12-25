@@ -17,18 +17,20 @@ import { pathToFileURL } from 'node:url'
 import { validModelId } from '../contracts/index.ts'
 import type { RunInput, PaseoCheckpoint } from './provider.ts'
 import type { ChatResult } from './cli.ts'
+import { access, AccessError, checkAccess, type Access } from './paseo-access.ts'
 
 const VERSION = '0.22.4'
 const CONNECT_MS = 3_000
 const DISCOVERY_MS = 2_000 // With connecting and closing, stays under the client’s ten-second request limit.
 const CLEANUP_MS = 10_000
 const CHAT_MS = 10 * 60_000
+const WORK_MS = 60 * 60_000
 
 export class PaseoError extends Error {}
 
 // The part of the SDK root used here. The package is installed separately, so its own types are not available.
 type Usage = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number }
-type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string }; usage?: Usage; nextTurnPending?: boolean }
+type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string; name?: string; status?: string }; usage?: Usage; nextTurnPending?: boolean }
 type Snapshot = { updatedAt: string; status: string; archivedAt?: string | null; workspaceId: string }
 type Finish = { final?: Snapshot; status: 'idle' | 'error' | 'permission' | 'timeout'; lastMessage: string | null }
 type Agent = {
@@ -194,10 +196,30 @@ async function retire(handle: Handle) {
   await close(client)
 }
 
+type Reply = ChatResult & { toolCalls?: string[]; session?: 'new' | 'continued' }
+
 export async function runPaseo(
   id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
   session?: Session, stream = false, checkpoint?: RunInput['checkpoint'],
-): Promise<ChatResult & { session?: 'new' | 'continued' }> {
+): Promise<Reply> {
+  return runTurn(id, provider, model, prompt, signal, progress, session, stream, checkpoint)
+}
+
+// Runs one isolated agent in the owner's directory. Nothing is reused, so full access ends with this send.
+export async function runWorkspacePaseo(
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress: (text: string) => void,
+  directory: string, mode: Access,
+): Promise<Reply> {
+  const path = await checkAccess(provider, directory, mode).catch(error => {
+    throw new PaseoError(error instanceof AccessError ? error.message : 'Glyph OS could not check this folder.')
+  })
+  return runTurn(id, provider, model, prompt, signal, progress, undefined, true, undefined, { path, mode })
+}
+
+async function runTurn(
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
+  session?: Session, stream = false, checkpoint?: RunInput['checkpoint'], work?: { path: string; mode: Access },
+): Promise<Reply> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
   signal.throwIfAborted()
@@ -213,7 +235,7 @@ export async function runPaseo(
   const abort = () => halt.reject(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) abort()
-  const limit = setTimeout(() => halt.reject(new PaseoError('Paseo did not finish within ten minutes.')), CHAT_MS)
+  const limit = setTimeout(() => halt.reject(new PaseoError(`Paseo did not finish within ${work ? 'one hour' : 'ten minutes'}.`)), work ? WORK_MS : CHAT_MS)
   // A creation call never settles after a lost connection, and the SDK root has no connection event.
   const watch = setInterval(() => {
     if (client.getConnectionState().status !== 'connected') halt.reject(new PaseoError('The connection to Paseo was lost before the reply finished.'))
@@ -222,7 +244,7 @@ export async function runPaseo(
 
   let creating: Promise<unknown> = Promise.resolve()
   let sent = false
-  let result: (ChatResult & { session?: 'new' | 'continued' }) | undefined
+  let result: Reply | undefined
   let failure: unknown
   try {
     signal.throwIfAborted()
@@ -245,24 +267,34 @@ export async function runPaseo(
       // Creating the workspace separately matters: an agent created with a prompt and no workspace
       // makes Paseo send that prompt to a second model for a title.
       const placed = client.workspaces.create({
-        workspaceId, idempotencyKey: `glyph-${id}`, source: { kind: 'managed_directory' }, title: 'Glyph OS chat', background: true,
+        workspaceId, idempotencyKey: `glyph-${id}`, background: true,
+        source: work ? { kind: 'directory', path: work.path } : { kind: 'managed_directory' }, title: work ? 'Glyph OS work' : 'Glyph OS chat',
       })
       creating = placed
       const workspace = await step(placed)
       progress?.('Starting ' + (provider === 'codex' ? 'Codex' : 'Claude') + ' in Paseo…')
       const created = workspace.agents.create({
-        agentId, idempotencyKey: `glyph-${id}`, title: 'Glyph OS chat', background: true, autoArchive: !session,
+        agentId, idempotencyKey: `glyph-${id}`, title: work ? 'Glyph OS work' : 'Glyph OS chat', background: true, autoArchive: !session,
         ...(provider === 'claude' ? { env: claudeEnv } : {}),
-        config: { provider: `${provider}/${model}`, ...permissions[provider], toolPolicy: { preapproved: [], unmatched: 'deny' } },
+        config: { provider: `${provider}/${model}`, ...(work
+          ? { ...access[work.mode][provider], toolPolicy: access[work.mode].toolPolicy, systemPrompt: access[work.mode].systemPrompt }
+          : { ...permissions[provider], toolPolicy: { preapproved: [], unmatched: 'deny' } }) },
       })
       creating = created
       agent = await step(created)
     }
+    const names = new Set<string>()
     let partial = ''
     let message: string | undefined
     await step(agent.timeline.subscribe(({ event }) => {
-      observe(event, turn)
       const item = event.item
+      if (work && event.type === 'timeline' && item?.type === 'tool_call') {
+        const name = item.name?.slice(0,80) || 'a tool'
+        if (names.size < 32) names.add(name)
+        if (item.status === 'running') progress?.(`Using ${name}…`)
+        return
+      }
+      observe(event, turn)
       if (stream && sent && event.type === 'timeline' && item?.type === 'assistant_message' && item.text) {
         if (item.messageId !== message) partial = ''
         message = item.messageId
@@ -279,6 +311,7 @@ export async function runPaseo(
     const { status, lastMessage, final } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
     result = { text: lastMessage, ...reported(provider, usage) }
+    if (work) result.toolCalls = ['Paseo · ' + work.mode, ...names]
     if (session) result.session = continuing ? 'continued' : 'new'
     if (session && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
       session.keep({ workspaceId, agentId, updatedAt: final.updatedAt }, id)
@@ -294,6 +327,9 @@ export async function runPaseo(
 
   const cleaned = retained || await cleanup(client, workspaceId, agentId, creating)
   await close(client)
+  if (work && sent && failure instanceof PaseoError) {
+    failure = new PaseoError(failure.message + ' Files may already have changed. Review them before you send again.')
+  }
   if (result) return result // The turn is over. Leftover cleanup does not make its reply untrue.
   if (sent && !cleaned) {
     const reason = failure instanceof PaseoError ? failure.message : 'Glyph OS stopped waiting.'

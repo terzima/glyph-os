@@ -6,6 +6,7 @@ import { host } from './platform'
 import { PhoneAccess } from './PhoneAccess'
 import { ImportAgent } from './ImportAgent'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
+import { LinkRow, PermissionRows, Section, SectionTabs } from './SettingsParts'
 import { UsageTotals } from './UsagePanel'
 import { reportUsage } from './usageTotals'
 
@@ -50,7 +51,7 @@ function Connections({ client, onPick, model, consult }: { client: GlyphClient; 
   }
   return <View style={{ gap: 6 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-      <Txt weight="600">Connections</Txt>
+      {onPick ? <Txt weight="600">Connections</Txt> : <Txt size={13} tone="muted">Accounts on your Mac</Txt>}
       <Button label={busy ? 'Checking…' : 'Refresh'} disabled={busy} onPress={refresh} testID="refresh-accounts" />
     </View>
     {providers.filter(id => !consult || canConsult(liveModels[id])).map(id => {
@@ -235,11 +236,20 @@ export function ModelSheet({ client, model, onPick, messages = NO_MESSAGES, titl
   )
 }
 
-export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, theme, agents, onTheme, onAvatar, ...sheet }: SheetProps & {
+const SETTINGS = [['all', 'All'], ['device', 'Device'], ['agents', 'Agents'], ['permissions', 'Permissions'], ['connections', 'Connections'], ['storage', 'Storage'], ['usage', 'Usage']] as const
+type SettingsSection = (typeof SETTINGS)[number][0]
+const USAGE_DAYS = 30
+
+export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, theme, agents, onTheme, onAvatar, onNavigate, hasThread, ...sheet }: SheetProps & {
   disconnect?: () => void; brand: string; onBrand(name: string): void; onCreated(threadId: string): void
-  client: GlyphClient; theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void; onAvatar(agentId: string): void
+  client: GlyphClient; theme: ThemeName; agents: Agent[]; onTheme(theme: ThemeName): void
+  onAvatar(agentId: string, section?: 'tools'): void
+  onNavigate?(target: 'model' | 'library' | 'memory'): void; hasThread?: boolean
 }) {
   const colors = useColors()
+  const [section, setSection] = useState<SettingsSection>('all')
+  const messages = client.getState().snapshot?.messages
+  const { total: usage } = useMemo(() => reportUsage(messages ?? NO_MESSAGES, Date.now() - USAGE_DAYS * 24 * 60 * 60 * 1000), [messages])
   const [importing, setImporting] = useState(false)
   const [title, setTitle] = useState(brand)
   const [adding, setAdding] = useState(false)
@@ -247,7 +257,7 @@ export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, t
   const [role, setRole] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const field = { padding: 12, borderRadius: 10, color: colors.ink, backgroundColor: colors.base }
+  const field = { padding: 12, minHeight: 44, fontSize: 16, borderRadius: 10, color: colors.ink, backgroundColor: colors.base }
   const add = async () => {
     setBusy(true)
     setError('')
@@ -257,6 +267,7 @@ export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, t
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not add this agent.') }
     finally { setBusy(false) }
   }
+  const shows = (id: SettingsSection) => section === 'all' || section === id
   if (importing) return <Sheet title="Import agent" testID="import-sheet" tall {...sheet} onClose={() => { if (!busy) setImporting(false) }}>
     <Txt size={13} tone="muted">Creates a local copy. Library tools start off. Only import trusted instructions. Provider software may have its own file access.</Txt>
     <ImportAgent onCancel={() => setImporting(false)} onImport={async data => {
@@ -268,37 +279,61 @@ export function SettingsSheet({ disconnect, brand, onBrand, onCreated, client, t
     }} />
   </Sheet>
   return (
-    <Sheet title="Settings" testID="settings-sheet" tall {...sheet}>
-      {disconnect ? <Button label="Disconnect this device" testID="phone-disconnect" onPress={disconnect} /> : <PhoneAccess client={client} />}
-      <Txt weight="600">Workspace name on this device</Txt>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <TextInput style={[field,{flex:1}]} aria-label="Workspace name" testID="brand" value={title} maxLength={40} onChangeText={setTitle} />
-        <Button label="Apply" testID="apply-brand" disabled={!title.trim() || title.trim() === brand} onPress={() => onBrand(title.trim())} />
-      </View>
-      <View role="radiogroup" aria-label="Appearance" style={{ gap: 2 }}>
-        <Choice label="Dark" selected={theme === 'dark'} testID="theme-dark" onPress={() => onTheme('dark')} />
-        <Choice label="Light" selected={theme === 'light'} testID="theme-light" onPress={() => onTheme('light')} />
-      </View>
-      <View style={{ gap: 2 }}>
-        <Txt role="heading" size={12} weight="600" tone="muted" style={{ paddingHorizontal: 12, marginBottom: 4 }}>Agents</Txt>
-        <Button label={adding ? 'Cancel new agent' : 'Add agent'} testID="add-agent" kind="soft" disabled={busy} onPress={() => setAdding(!adding)} />
-        {!adding && <Button label="Import agent folder" testID="import-open" disabled={busy} onPress={() => setImporting(true)} />}
+    <Sheet title="Settings" testID="settings-sheet" tall {...sheet} page={section}
+      header={<SectionTabs<SettingsSection> items={SETTINGS.filter(([id]) => id !== 'storage' || onNavigate)} value={section} onChange={setSection} />}>
+      {shows('device') ? <Section title="This device">
+        <View style={{ gap: 6 }}>
+          <Txt size={13} tone="muted">Workspace name on this device</Txt>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TextInput style={[field, { flex: 1, minWidth: 0 }]} aria-label="Workspace name" testID="brand" value={title} maxLength={40} onChangeText={setTitle} />
+            <Button label="Apply" testID="apply-brand" kind="soft" disabled={!title.trim() || title.trim() === brand} onPress={() => onBrand(title.trim())} style={{ minHeight: 44 }} />
+          </View>
+        </View>
+        <View role="radiogroup" aria-label="Appearance" style={{ flexDirection: 'row', gap: 8 }}>
+          {(['dark', 'light'] as const).map(name => <View key={name} style={{ flex: 1 }}>
+            <Choice label={name === 'dark' ? 'Dark' : 'Light'} selected={theme === name} testID={'theme-' + name} onPress={() => onTheme(name)} />
+          </View>)}
+        </View>
+        {disconnect ? <Button label="Disconnect this device" testID="phone-disconnect" kind="soft" onPress={disconnect} style={{ alignSelf: 'flex-start', minHeight: 44 }} /> : <PhoneAccess client={client} />}
+      </Section> : null}
+
+      {shows('agents') ? <Section title="Agents" detail="Profiles, instructions and skills.">
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          <Button label={adding ? 'Cancel new agent' : 'Add agent'} testID="add-agent" kind="soft" disabled={busy} onPress={() => setAdding(!adding)} style={{ minHeight: 44 }} />
+          {!adding && <Button label="Import agent folder" testID="import-open" disabled={busy} onPress={() => setImporting(true)} style={{ minHeight: 44 }} />}
+        </View>
         {adding ? <View style={{ gap: 8 }}>
           <TextInput testID="new-agent-name" aria-label="Agent name" placeholder="Name" placeholderTextColor={colors.muted} style={field} value={name} onChangeText={setName} maxLength={60} />
           <TextInput testID="new-agent-role" aria-label="Agent role" placeholder="Role" placeholderTextColor={colors.muted} style={field} value={role} onChangeText={setRole} maxLength={100} />
           <Txt size={13} tone="muted">Creates a local profile and conversation. Customize instructions and enable Library tools next.</Txt>
           {error ? <Txt role="alert" tone="accent">{error}</Txt> : null}
-          <Button label="Create agent" testID="create-agent" kind="primary" disabled={busy || !name.trim() || !role.trim()} onPress={add} />
+          <Button label="Create agent" testID="create-agent" kind="primary" disabled={busy || !name.trim() || !role.trim()} onPress={add} style={{ minHeight: 44 }} />
         </View> : null}
-        {agents.map((agent, index) => (
-          <Button key={agent.id} label={`Edit ${agent.name}`} testID={`edit-avatar-${agent.id}`} onPress={() => onAvatar(agent.id)} style={{ justifyContent: 'flex-start', gap: 12, minHeight: 54 }}>
-            <Avatar emoji={agent.avatar} index={index} size={34} />
-            <Txt weight="500" style={{ flex: 1 }}>{agent.name}</Txt>
-            <Txt size={13} tone="muted">Edit</Txt>
-          </Button>
-        ))}
-      </View>
-      <Connections client={client} />
+        <View>{agents.map((agent, index) => <LinkRow key={agent.id} testID={`edit-avatar-${agent.id}`} title={agent.name} label={`Edit ${agent.name}`} detail={agent.role}
+          leading={<Avatar emoji={agent.avatar} index={index} size={34} />} onPress={() => onAvatar(agent.id)} />)}</View>
+      </Section> : null}
+
+      {shows('permissions') ? <Section title="Permissions" detail="What each agent can use. Open an agent to change access.">
+        <PermissionRows agents={agents} onOpen={id => onAvatar(id, 'tools')} />
+      </Section> : null}
+
+      {shows('connections') ? <Section title="Model connections"><Connections client={client} /></Section> : null}
+
+      {onNavigate && shows('storage') ? <Section title="Storage and knowledge">
+        <View>
+          <LinkRow testID="settings-library" title="Library" detail="Shared files and the folder they live in." onPress={() => onNavigate('library')} />
+          {hasThread ? <LinkRow testID="settings-memory" title="Memory and Knowledge" detail="Saved facts and preferences for the open chat, and your Markdown notes." onPress={() => onNavigate('memory')} /> : null}
+        </View>
+        {hasThread ? null : <Txt size={13} tone="muted">Open a chat to manage its memory and search Knowledge.</Txt>}
+      </Section> : null}
+
+      {shows('usage') ? <Section title="Usage" detail={`Last ${USAGE_DAYS} days, all conversations.`}>
+        {usage.runs ? <View testID="settings-usage" style={{ gap: 8 }}>
+          <UsageTotals usage={usage} />
+          <Txt size={12.5} tone="muted">Estimates at API prices, not charges. Open Activity for usage by task and model.</Txt>
+        </View> : <Txt tone="muted">No live replies in this period. Simulated replies aren’t counted.</Txt>}
+        {onNavigate ? <LinkRow testID="settings-model" title="Model & usage" detail="Choose the model for the open chat and see its usage." onPress={() => onNavigate('model')} /> : null}
+      </Section> : null}
     </Sheet>
   )
 }

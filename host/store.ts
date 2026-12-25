@@ -28,7 +28,7 @@ export class Store {
   now: () => number
 
   profiles?: Profiles
-  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist' | 'grants' | 'webSearch' | 'continuation' | 'threadId' | 'automatic'>>()
+  private prompts = new Map<string, Pick<RunInput, 'execution' | 'prompt' | 'action' | 'specialist' | 'grants' | 'webSearch' | 'continuation' | 'threadId' | 'automatic'>>()
 
   private fixture: boolean
   constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles, fixture = true) {
@@ -323,7 +323,7 @@ export class Store {
         }
       }
       const input: RunInput = { model: run.model, agent: null, messages: [], ...prepared }
-      if (viaPaseo(run.model) && !input.action && !input.automatic && !input.specialist) {
+      if (viaPaseo(run.model) && !input.execution && !input.action && !input.automatic && !input.specialist) {
         input.checkpoint = handle => {
           const saved = this.db.prepare("UPDATE runs SET checkpoint=? WHERE messageId=? AND phase='attached'")
             .run(JSON.stringify(handle), run.id)
@@ -428,6 +428,7 @@ export class Store {
         let webSearch = false
         let grants: string[] = []
         let specialist: RunInput['specialist']
+        let execution: RunInput['execution']
         let prompt
         let automatic: RunInput['automatic']
         let continuation: RunInput['continuation']
@@ -465,12 +466,22 @@ export class Store {
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
+          if (command.execution) {
+            const folder = this.projectFolder(thread.id)
+            if (!folder || !agent || !viaPaseo(command.model) || !grants.includes(command.execution) ||
+                selected || consult || (remote && command.execution === 'full')) {
+              throw new CommandError(403, 'Choose an authorized Paseo project mode without attachments or consultation. Full access requires the host Mac.')
+            }
+            execution = { mode:command.execution, folder }
+          }
+          const projectFolder = grants.includes('projectNotes') ? this.projectFolder(thread.id) : null
+          const assets = grants.includes('projectMedia') ? current?.assets : undefined
           const team = teamFor(agent, state.agents, command.model)
-          if (!selected && !consult && agent && (team.length || grants.includes('knowledge') || grants.includes('inventory') || grants.includes('automaticMcp'))) {
-            automatic = { agent: agent.id, remote, ...(team.length ? { team } : {}) }
+          if (!execution && !selected && !consult && agent && (projectFolder || grants.includes('suggestMemory') || assets?.files.length || assets?.references.length || team.length || grants.includes('knowledge') || grants.includes('inventory') || grants.includes('automaticMcp'))) {
+            automatic = { agent: agent.id, remote, ...(projectFolder ? {projectFolder} : {}), ...(assets ? {assets} : {}), ...(team.length ? { team } : {}) }
             webSearch = false
           }
-          if (!automatic && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
+          if (!execution && !automatic && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
             const base = livePrompt(command.model, '', agent, current, [], 'fresh', memory, state.approvals)
             continuation = {
               context: createHash('sha256').update(JSON.stringify([command.model, base])).digest('hex'),
@@ -478,19 +489,26 @@ export class Store {
               request: 'Current request\n' + command.text.trim(),
             }
           }
-          prompt = livePrompt(command.model, command.text, agent, current, state.messages, command.history, memory, state.approvals, webSearch)
+          prompt = livePrompt(command.model, command.text, agent, current, state.messages, command.history, memory, state.approvals, webSearch, command.execution)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending. If this keeps happening, check that the app and host are on the same release.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
           }
         }
         this.db.prepare('UPDATE threads SET model = ? WHERE id = ?').run(command.model, command.threadId)
-        this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
+        const ownerMessage = this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
+        if (automatic && grants.includes('suggestMemory')) {
+          const target = automatic.agent
+          automatic.propose = text => {
+            this.execute({ type:'memory', id:'proposal-' + messageId, version:0, scope:'agent', target,
+              sourceId:ownerMessage, kind:'preference', status:'proposed', text })
+          }
+        }
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
         this.db.prepare("INSERT INTO runs(messageId,phase) VALUES (?, 'queued')").run(messageId)
-        if (prompt) this.prompts.set(messageId, { threadId: thread.id, automatic, continuation, prompt, action: command.action, specialist, webSearch, grants })
+        if (prompt) this.prompts.set(messageId, { threadId: thread.id, execution, automatic, continuation, prompt, action: command.action, specialist, webSearch, grants })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
@@ -578,6 +596,7 @@ export class Store {
         }
         return { threadId: command.threadId }
       case 'setTool': {
+        if (remote && ['workspace','full'].includes(command.tool)) throw new CommandError(403, 'Manage execution permissions on the host Mac.')
         const row = this.db.prepare('SELECT tools,toolVersion FROM agents WHERE id = ?').get(command.agentId)
         if (!row || row.toolVersion !== command.version) throw new CommandError(409, 'Tool access changed. Check the current settings.')
         if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id=r.messageId JOIN threads t ON t.id=m.threadId
@@ -747,6 +766,10 @@ function parse(input: unknown): Command {
         status, text:filled('text',4000).trim(), sourceId:fields.sourceId === undefined ? undefined : id('sourceId')}
     }
     case 'send':
+      const execution = fields.execution
+      if (execution !== undefined && ((execution !== 'workspace' && execution !== 'full') || !viaPaseo(model()))) {
+        throw new CommandError(400, 'Choose a Paseo execution mode.')
+      }
       const fact = fields.fact as Pick<Memory,'id'|'version'> | undefined
       if (fact !== undefined && (!fact || typeof fact.id !== 'string' || !Number.isSafeInteger(fact.version) || !providerFor(model()))) {
         throw new CommandError(400, 'Choose a fact and live model.')
@@ -777,7 +800,7 @@ function parse(input: unknown): Command {
           new Set([...action.files,...refs].map(f => f.name.normalize().toLowerCase())).size !== action.files.length + refs.length)) {
         throw new CommandError(400, 'Select reference videos separately from footage to edit.')
       }
-      return { id: id('id'), type, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
+      return { id: id('id'), type, execution, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model(), agentId: fields.agentId === undefined ? undefined : id('agentId') }
     case 'setTool':

@@ -1,6 +1,6 @@
-import { recoverPaseo, PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
+import { runWorkspacePaseo, recoverPaseo, PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
-import { FileError } from './files.ts'
+import { FileError, ProjectFiles } from './files.ts'
 import { SpeechError } from './transcribe.ts'
 import { runAutomatic, addUsage } from './automatic.ts'
 import { runTool } from './tools.ts'
@@ -41,6 +41,7 @@ const framePrompt = (frames: Frame[]) => [
 export class Runtime implements Provider {
   private sessions = new PaseoSessions()
   private library: Library
+  private projects: ProjectFiles
   private demo?: FakeProvider
   private enabled: boolean
   private turns = new Map<string, { controller: AbortController; evidence: Evidence }>()
@@ -52,6 +53,7 @@ export class Runtime implements Provider {
     if (fixture) this.demo = new FakeProvider(join(directory, 'fake-provider.sqlite'))
     this.enabled = personal(directory)
     this.library = new Library(directory, this.enabled)
+    this.projects = new ProjectFiles(this.enabled ? join(homedir(),'Glyph OS','Projects') : join(directory,'projects'))
   }
 
   launch(id: string, input: RunInput) {
@@ -82,6 +84,11 @@ export class Runtime implements Provider {
       const model = modelId(input.model)
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
+      if (input.execution) {
+        progress('Opening project · ' + input.execution.mode)
+        const folder = await this.projects.workspace(input.execution.folder)
+        return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, progress, folder, input.execution.mode)
+      }
       progress('Connecting to Paseo…')
       return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic, input.checkpoint)
     }
@@ -131,7 +138,7 @@ export class Runtime implements Provider {
               if (connection === 'codex') result.apiUsd ??= codexEstimate(modelId(model), result)
               return result
             })
-        } : undefined) : ask()
+        } : undefined, this.projects) : ask()
     void reply.then(({ text, ...result }) => {
       if (!input.specialist && !input.automatic && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }

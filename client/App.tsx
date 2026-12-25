@@ -13,7 +13,7 @@ import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { teamFor, libraryTools, canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Agent, type Message, type Model, type Thread } from '../contracts'
+import { teamFor, libraryTools, canSearch, contextMessages, canCoordinate, type Execution, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Agent, type Message, type Model, type Thread } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -116,7 +116,7 @@ type OpenSheet =
   | { kind: 'library'; tool?: string }
   | { kind: 'avatar'; agentId: string; fromSettings: boolean; section?: 'tools' }
   | { kind: 'promote' }
-  | { kind: 'review'; history: HistoryMode; prompt: string; model: Model; key: string }
+  | { kind: 'review'; execution?: Execution; history: HistoryMode; prompt: string; model: Model; key: string }
 
 function readLayout(): Layout {
   try {
@@ -194,10 +194,14 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
   const team = teamFor(agent, agents, model)
-  const automatic = team.length > 0 || agent?.tools?.some(id => id === 'knowledge' || id === 'inventory' || id === 'automaticMcp')
-  const webSearch = Boolean(model && !action && !consult && canSearch(agent, model))
-  const promptFor = (history: HistoryMode = 'provider') =>
-    !model ? '' : livePrompt(model, draftText(state, key), agent, context, threadMessages, history, included, state.snapshot!.approvals, webSearch)
+  const nativeModes = thread?.kind === 'project' && agent && paseo && !action && !consult
+    ? (['workspace','full'] as const).filter(mode => agent.tools?.includes(mode) && (!disconnect || mode !== 'full')) : []
+  const media = Boolean((thread?.assets?.files.length || thread?.assets?.references.length) && agent?.tools?.includes('projectMedia'))
+  const notes = thread?.kind === 'project' && agent?.tools?.includes('projectNotes')
+  const automatic = notes || agent?.tools?.includes('suggestMemory') || media || team.length > 0 || agent?.tools?.some(id => id === 'knowledge' || id === 'inventory' || id === 'automaticMcp')
+  const webSearch = Boolean(!notes && !media && model && !action && !consult && canSearch(agent, model))
+  const promptFor = (history: HistoryMode = 'provider', execution?: Execution) =>
+    !model ? '' : livePrompt(model, draftText(state, key), agent, context, threadMessages, history, included, state.snapshot!.approvals, webSearch, execution)
   const select = (value?: ToolRequest) => {
     pin()
     setActions(now => ({ ...now, [key]: value }))
@@ -251,7 +255,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     }
   }
 
-  const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider') => {
+  const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider', execution?: Execution) => {
     if (!model) return setSheet({ kind: 'model' })
     if (provider && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
@@ -268,7 +272,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     if (fact) attach()
     if (action && !keep) select()
     try {
-      if (thread) return await client.send(thread.id, model, confirmedPrompt, history, action, fact, consult)
+      if (thread) return await client.send(thread.id, model, confirmedPrompt, history, action, fact, consult, execution)
       const receipt = await client.startChat(model, confirmedPrompt, action, agent?.id, consult)
       if (receipt?.threadId) resetNew()
       // Stay put if the person has moved on. The chat is in the list either way.
@@ -307,7 +311,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
   const reviewIssue = sheet?.kind !== 'review' ? null
     : state.status !== 'live' ? 'Reconnect before sending.'
-    : key !== sheet.key || model !== sheet.model || sheet.prompt !== promptFor(sheet.history)
+    : key !== sheet.key || model !== sheet.model || (sheet.execution && !nativeModes.includes(sheet.execution)) || sheet.prompt !== promptFor(sheet.history, sheet.execution)
       ? 'Context changed. Close this preview and review again.' : null
   const closeSheet = () => setSheet(null)
   const play = async (artifact: Artifact, fromLibrary = false, tool?: string) => {
@@ -409,7 +413,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {thread && action?.tool === 'auto' && <Button testID="keep-files" label={keep ? 'Attached each turn · Unpin' : 'Keep in this chat'}
             kind={keep ? 'soft' : 'plain'} onPress={() => pin(keep ? undefined : scope)} />}
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
-          {model && provider ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
+          {model && provider ? <Button testID="context" label={nativeModes.length ? "Context & access" : "Context"} tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
               prompt: promptFor() })} /> : null}
         </View>
@@ -504,18 +508,18 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           onInsert={insert} />
       ) : null}
       {sheet?.kind === 'settings' ? (
-        <SettingsSheet disconnect={disconnect} brand={brand} onBrand={name => { store.set('glyph.brand', name); setBrand(name) }}
+        <SettingsSheet hasThread={Boolean(thread)} onNavigate={target => setSheet({ kind:target })} disconnect={disconnect} brand={brand} onBrand={name => { store.set('glyph.brand', name); setBrand(name) }}
           onCreated={id => {
             open(id)
             const agentId = client.getState().snapshot?.threads.find(t => t.id === id)?.agentId
             setSheet(agentId ? { kind: 'avatar', agentId, fromSettings: false } : null)
-          }} client={client} narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId) => setSheet({ kind: 'avatar', agentId, fromSettings: true })} />
+          }} client={client} narrow={narrow} onClose={closeSheet} theme={theme} onTheme={onTheme} agents={agents} onAvatar={(agentId, section) => setSheet({ kind: 'avatar', agentId, fromSettings: true, section })} />
       ) : null}
       {sheet?.kind === 'model' ? (
         <ModelSheet messages={threadMessages} client={client} narrow={narrow} onClose={closeSheet} model={model} onPick={(picked) => { setChosenModels((now) => ({ ...now, [key]: picked })); closeSheet() }} />
       ) : null}
       {sheet?.kind === 'avatar' && editing ? (
-        <AgentSheet initialSection={sheet.section} client={client} key={editing.id}
+        <AgentSheet localHost={!disconnect} initialSection={sheet.section} client={client} key={editing.id}
           narrow={narrow} onClose={closeSheet} agent={editing} index={agents.indexOf(editing)}
           onTool={(tool, enabled) => client.submit({ type: 'setTool', agentId: editing.id, tool, enabled, version: editing.toolVersion! })}
           onSave={async (action) => {
@@ -533,12 +537,25 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <Sheet title={'Send to ' + sheet.model + '?'} testID="review-send" narrow={narrow} tall onClose={closeSheet}
           footer={<View style={{ padding: 12, gap: 8 }}>
             {reviewIssue ? <Txt role="alert">{reviewIssue}</Txt> : null}
-            <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
-              onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
+            <Button label={sheet.execution === 'full' ? 'Allow full access once' : sheet.execution ? 'Run in workspace once' : 'Send live'} kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
+              onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history, sheet.execution) }} />
           </View>}>
           {consult && <Txt>{peer?.name} · {consult.model} receives their profile and {consult.brief ? 'only this question' : 'your new message'}{consult.shared?.length ? ' and ' + consult.shared.length + ' shared instructions' : ''}. Their answer is added to this request.{consult.brief ? '\n' + consult.brief : ''}</Txt>}
           {!consult && !action && team.length > 0 && <Txt>Up to two specialist briefs can be sent through Paseo. {team.map(({peer,model}) => peer.name + ' · ' + model).join(', ')}</Txt>}
           {action?.visuals && <Txt>Includes sampled frames from the selected clips{action.references?.length ? ' and references' : ''}.</Txt>}
+          {nativeModes.length > 0 && <View style={{gap:8}}>
+            <Txt weight="600">Access for this message</Txt>
+            <View style={{flexDirection:'row', flexWrap:'wrap', gap:5}}>
+              {[undefined, ...nativeModes].map(mode => <Button key={mode ?? 'chat'} testID={'execution-' + (mode ?? 'chat')}
+                label={mode === 'full' ? 'Full access' : mode ? 'Workspace' : 'Chat'}
+                kind={sheet.execution === mode ? 'primary' : 'soft'}
+                onPress={() => setSheet({...sheet,execution:mode,prompt:promptFor(sheet.history,mode)})} />)}
+            </View>
+            <Txt tone={sheet.execution === 'full' ? 'accent' : 'muted'}>{sheet.execution === 'full'
+              ? 'This agent can run commands and change files anywhere your Mac account can access. Only allow trusted instructions and files. Access resets after this request.'
+              : sheet.execution ? 'Paseo can run tools in the project folder. Changes can affect existing files. Access resets after this request.'
+              : 'Use the agent’s enabled Glyph tools. Native command execution stays off.'}</Txt>
+          </View>}
           <Txt tone="muted">Chat context for the selected connection. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}
           {providerFor(sheet.model) === 'google' ? <Txt tone="accent">Only proceed with your personal Google plan. Glyph checks for account quota, but can’t verify the plan. Antigravity can retain conversations and load local customizations.</Txt> : null}
@@ -549,10 +566,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                 {(['fresh', 'provider', 'all'] as const).map(history =>
                   <Button key={history} testID={'history-' + history} kind={sheet.history === history ? 'primary' : 'soft'}
                     label={{ fresh: 'None', provider: 'This connection', all: 'All connections' }[history]}
-                    onPress={() => setSheet({ ...sheet, history, prompt: promptFor(history) })} />)}
+                    onPress={() => setSheet({ ...sheet, history, prompt: promptFor(history, sheet.execution) })} />)}
               </View>
               <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions, active decisions, preferences and the project brief stay included.</Txt>
-              {viaPaseo(sheet.model) && <Txt size={13} tone="muted" testID="paseo-context">{sheet.history !== 'provider' || action || consult || fact || automatic
+              {viaPaseo(sheet.model) && <Txt size={13} tone="muted" testID="paseo-context">{sheet.execution || sheet.history !== 'provider' || action || consult || fact || automatic
                 ? 'This request starts a separate Paseo session.'
                 : 'If this context still matches, Glyph continues the same Paseo session and sends only your new message. Otherwise, or after the host restarts, it sends everything below to a new session. None always starts separately.'}</Txt>}
             </View>

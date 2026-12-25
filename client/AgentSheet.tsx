@@ -4,6 +4,7 @@ import { agentTools, modelLabel, providerFor } from '../contracts'
 import type { Agent, AgentSkill, Command, Model } from '../contracts'
 import type { GlyphClient } from './connection'
 import { mcpAccess, type Tool } from './McpSheet'
+import { Section as Group, splitLabel } from './SettingsParts'
 import { ModelSheet } from './sheets'
 import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
 
@@ -17,6 +18,9 @@ const EMOJI = ['🧭', '🦉', '🎬', '📊', '📣', '🎨', '🐻', '🦊', '
 const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menlo', default: 'monospace' })
 const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['skills', 'Skills'], ['tools', 'Tools'], ['automations', 'Automations']] as const
 type Section = (typeof SECTIONS)[number][0]
+
+const EXECUTION = ['workspace', 'full']
+const LOOKUPS = ['web', 'knowledge', 'inventory', 'automaticMcp']
 
 type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
 type Form = Omit<ProfileAction, 'type' | 'agentId'>
@@ -65,7 +69,9 @@ function problemIn(form: Form) {
   return empty ? `Add text to ${empty.id} to save.` : ''
 }
 
-export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTool, initialSection }: {
+export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTool, initialSection, localHost }: {
+  /** True only in the app on the host Mac. The host refuses changes to native execution from anywhere else. */
+  localHost?: boolean
   initialSection?: Section
   client: GlyphClient
   onTool(tool: string, enabled: boolean): Promise<unknown>
@@ -117,19 +123,26 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
 
   function permission(id: string, label: string) {
     const enabled = agent.tools?.includes(id)
-    return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <Txt style={{ flex: 1 }}>{label}</Txt>
-      <Button testID={'tool-access-' + id} label={enabled ? 'Turn off' : 'Enable'} kind="soft"
-        disabled={busy || agent.toolVersion == null} onPress={async () => {
+    const { title, detail } = splitLabel(label)
+    const macOnly = EXECUTION.includes(id) && !localHost
+    return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Txt weight="500">{title}</Txt>
+        {detail ? <Txt size={13} tone="muted">{detail}</Txt> : null}
+      </View>
+      <Button testID={'tool-access-' + id} label={`${enabled ? 'Turn off' : 'Enable'} ${title}`} kind={enabled ? 'plain' : 'soft'} style={{ minHeight: 44, minWidth: 84 }}
+        disabled={busy || macOnly || agent.toolVersion == null} onPress={async () => {
           setBusy(true)
           setError('')
           try { await onTool(id, !enabled) }
           catch (e) { setError(e instanceof Error ? e.message : 'Could not change access.') }
           finally { setBusy(false) }
-        }} />
+        }}><Txt weight="500" tone={enabled ? 'accent' : 'ink'}>{enabled ? 'Turn off' : 'Enable'}</Txt></Button>
     </View>
   }
 
+  const tools = Object.entries(agentTools)
+  const execution = tools.filter(([id]) => EXECUTION.includes(id))
   const unreadable = agent.profile ? agent.profile.error : 'This agent’s files are not available, so changes cannot be saved.'
   const conflict = moved && dirty && !busy && !unreadable
   const problem = problemIn(form)
@@ -212,18 +225,25 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       </> : null}
 
       {section === 'tools' ? <View style={{ gap: 12 }}>
-        <Txt weight="600">Agent permissions</Txt>
-        <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations. Provider software may have its own file access.</Txt>
-        <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
-        {Object.entries(agentTools).map(([id, { label }]) => permission(id, label))}
+        <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Provider software may have its own file access.</Txt>
+        <Group title="Files and media">{tools.filter(([id]) => !LOOKUPS.includes(id) && !EXECUTION.includes(id)).map(([id, { label }]) => permission(id, label))}</Group>
+        <Group title="Lookups" detail="Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations.">
+          {tools.filter(([id]) => LOOKUPS.includes(id)).map(([id, { label }]) => permission(id, label))}
+          <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
+        </Group>
+        {execution.length ? <Group title="Native execution" detail={`Lets ${agent.name} use the provider’s own tools on the host Mac. It works only in project chats with an agent through Paseo.`}>
+          <Txt size={13} tone="muted">Enabling a mode only makes it available. You choose it for each message under Context & access, and it resets after that request. Workspace runs in the project folder and can change existing files. Full access can run commands and change files anywhere your Mac account can. Use it only in Glyph on the host Mac, with instructions and files you trust.</Txt>
+          {localHost ? null : <Txt size={13} testID="execution-local-only">Change these in Glyph on the host Mac.</Txt>}
+          {execution.map(([id, { label }]) => permission(id, label))}
+        </Group> : null}
         <McpAccess client={client} agent={agent} />
-        <Txt weight="600">Paseo · automatic delegation</Txt>
-        <Txt size={13} tone="muted">Allow {agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.</Txt>
-        <Txt size={13} tone="muted">Up to two specialists per message and eight model calls including lookups. Session reuse pauses while delegation is on. A specialist uses their default Paseo model or follows the lead.</Txt>
-        {client.getState().snapshot?.agents.filter(peer => peer.id !== agent.id).map(peer => {
-          const model = peer.profile?.defaultModel
-          return permission('delegate/' + peer.id, peer.name + ' · ' + (peer.profile?.error ? 'Profile unavailable' : model?.startsWith('paseo/') ? modelLabel(model) : 'Lead model'))
-        })}
+        <Group title="Automatic delegation through Paseo" detail={`Allow ${agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.`}>
+          {client.getState().snapshot?.agents.filter(peer => peer.id !== agent.id).map(peer => {
+            const model = peer.profile?.defaultModel
+            return permission('delegate/' + peer.id, peer.name + ' · ' + (peer.profile?.error ? 'Profile unavailable' : model?.startsWith('paseo/') ? modelLabel(model) : 'Lead model'))
+          })}
+          <Txt size={13} tone="muted">Up to two specialists per message and eight model calls including lookups. Session reuse pauses while delegation is on. A specialist uses their default Paseo model or follows the lead.</Txt>
+        </Group>
       </View> : null}
       {section === 'automations' ? <Automations files={agent.profile?.automations ?? []} /> : null}
     </Sheet>
@@ -246,8 +266,8 @@ function McpAccess({ client, agent }: { client: GlyphClient; agent: Agent }) {
     return () => { open = false }
   }, [client, threadId, attempt])
   const idle = agent.tools?.includes('automaticMcp') && tools && !tools.some(({ automatic }) => automatic)
-  return <View testID="agent-mcp" style={{ gap: 8 }}>
-    <Txt weight="600">MCP tools set up for {agent.name}</Txt>
+  return <View testID="agent-mcp" style={{ gap: 8, paddingBottom: 14 }}>
+    <Txt role="heading" size={16} weight="600">MCP tools set up for {agent.name}</Txt>
     {problem ? <Txt role="alert" testID="agent-mcp-problem">Unavailable. {problem}</Txt>
       : !tools ? <Txt role="status">Loading…</Txt>
       : !tools.length ? <Txt testID="agent-mcp-empty">None available on this device.</Txt> : null}

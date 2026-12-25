@@ -39,6 +39,22 @@ In a project, approve the saved version in the document editor or the playing cu
 
 For a second opinion, choose **Consult** in an agent chat using Claude or Codex on either engine. Check the named specialist and model before sending. Both calls stay on the chosen engine. A saved Direct consultation preference takes priority in Direct chats. Otherwise the specialist uses their last Claude or Codex DM model on that engine when available, then the current model. In Paseo, **Choose a different specialist model** overrides that choice for a single consultation. The specialist gets their profile and your question. Select **Share** beside individual active workspace or project instructions to include them. Agent-only instructions and facts stay with the lead. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
 
+### Work from ordinary chat
+
+Use **Settings → Permissions** to open an agent’s tools. The same controls are under the agent avatar. Settings also groups device preferences, agents, provider connections, storage and usage. A granted tool is available to the model, including on a paired device. Grant access only to trusted agents and material.
+
+1. Turn on **Project media** and the specific Library capabilities you want, such as **Make a draft** and **Analyze footage**. In a project, select sources and optional references in Library and use **Save to project**. Ask for an edit in chat. The host checks the saved revisions before using them. The working files stay in the Library. Review the returned draft before accepting it.
+2. **Save new Markdown drafts** lets an agent create a new file under project Files. Existing filenames are protected. **Propose agent preferences** saves a proposal linked to the request. Review it in Memory and activate it to use it in later chats.
+3. Each of these permissions is optional. Automatic tools run in separate sessions, disable direct web search for that turn and may incur multiple model calls. The model chooses when to invoke them. They can write within their grants without another confirmation. Disable grants when working with untrusted content.
+
+### Native execution in a project
+
+On the host Mac, enable Workspace or Full access under the agent’s Tools. In a project, select a Paseo model, type the request without attachments or a consultation, and open **Context & access**. Review the prompt and choose the mode for this send. Regular Send stays in chat. The native turn uses the project Files directory, separate from Library originals. It starts a fresh session and can run for up to an hour. Check files after cancellation or interruption before retrying.
+
+- **Workspace** requests provider sandboxing for project writes and restricts shell networking. It can modify existing files. It does not guarantee privacy of local reads. Codex workspace runs are refused with certain existing rules or integrations that can bypass write restrictions.
+- **Full access** requires local selection and confirmation on the host. Commands can affect anything the signed-in Mac user can access. Use only with trusted prompts, history and project contents. A one-turn grant limits new requests. It cannot undo changes or guarantee termination of background processes.
+- The daemon denies additional permission requests. There is no mid-turn approval dialog. Native execution and Glyph’s automatic tool loop run separately. Open project Files to view outputs from native commands.
+
 ### Delegate through Paseo
 
 Open the lead’s avatar → **Tools → Paseo · automatic delegation**. Enable each person they may ask. Choose a Paseo model for the lead. In an ordinary chat, try “Ask Lola for two opening lines and Felix for a measurement plan. Bring me one recommendation.” The lead decides whether to delegate. To require a particular specialist use **Consult** instead. Attachments and manual consultations run separately.

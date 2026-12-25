@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { PaseoSessions, PaseoError, paseoStatus, runPaseo } from './paseo.ts'
+import { PaseoSessions, PaseoError, paseoStatus, runPaseo, runWorkspacePaseo } from './paseo.ts'
 
 // A stand-in for the SDK root. The real SDK, daemon and CLIs are exercised by a separate disposable fixture.
 const sdk = `
@@ -278,4 +278,49 @@ test('Paseo delegates only to permitted specialists and combines usage once', as
     assert.match(sends[3],/Hello/)
     assert.equal(new Set(calls().filter(c => c.call === 'agent').map(c => c.value.idempotencyKey)).size,4)
   })
+})
+
+test('workspace and full access apply to one isolated agent in the chosen folder', async t => {
+  const events = [{ type: 'timeline', item: { type: 'tool_call', name: 'shell', status: 'running' } }, ...done.events]
+  for (const provider of ['codex', 'claude'] as const) for (const mode of ['workspace', 'full'] as const) {
+    await t.test(provider + ' ' + mode, async t => {
+      const calls = setup(t, { ...done, events })
+      const work = join(process.env.HOME!, 'work')
+      mkdirSync(work)
+      const progress: string[] = []
+      const reply = await runWorkspacePaseo('run-1', provider, 'test', 'Edit it', idle, text => progress.push(text), work, mode)
+      assert.equal(reply.text, 'Hello')
+      assert.ok(progress.includes('Using shell…'))
+      assert.deepEqual(reply.toolCalls,['Paseo · ' + mode, 'shell'])
+      const log = calls()
+      assert.deepEqual(names(log), ['connect', 'workspace', 'agent', 'subscribe', 'send', 'archive agent', 'archive workspace', 'close'])
+      assert.deepEqual(log[1].value.source, { kind: 'directory', path: realpathSync(work) })
+      const { modeId, options, toolPolicy } = log[2].value.config
+      assert.equal(toolPolicy.unmatched, 'deny')
+      if (mode === 'full') {
+        assert.equal(modeId, provider === 'codex' ? 'full-access' : 'bypassPermissions')
+      } else if (provider === 'codex') {
+        assert.equal(options.sandbox_mode, 'workspace-write')
+        assert.deepEqual(options.sandbox_workspace_write,
+          { writable_roots: [], network_access: false, exclude_slash_tmp: true, exclude_tmpdir_env_var: true })
+      } else {
+        assert.equal(modeId, 'acceptEdits')
+        assert.equal(options.sandbox.failIfUnavailable, true)
+        assert.equal(options.sandbox.allowUnsandboxedCommands, false)
+        assert.equal(options.extraArgs['setting-sources'], '')
+      }
+    })
+  }
+})
+
+test('workspace work is refused before connecting and warns about edits after a failure', async t => {
+  const calls = setup(t, { events: [{ type: 'turn_failed', error: 'secret detail' }] })
+  const work = join(process.env.HOME!, 'work')
+  mkdirSync(work)
+  const run = (directory: string, mode: 'workspace' | 'full') => runWorkspacePaseo('run-1', 'codex', 'test', 'Edit it', idle, () => {}, directory, mode)
+  await assert.rejects(run(process.env.HOME!, 'workspace'), (error: unknown) => error instanceof PaseoError && /project folder/.test(error.message))
+  assert.deepEqual(calls(), [])
+  await assert.rejects(run(work, 'workspace'), (error: unknown) =>
+    error instanceof PaseoError && /did not complete.*Files may already have changed/.test(error.message) && !/secret/.test(error.message))
+  assert.equal(names(calls()).filter(call => call === 'send').length, 1)
 })

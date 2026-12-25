@@ -39,6 +39,12 @@ export class ProjectFiles {
     return ffprobe() !== undefined
   }
 
+  async workspace(project: string) {
+    const path = await this.folder(project, true)
+    if (!path) throw new FileError(409, 'The project folder is unavailable.')
+    return path
+  }
+
   async list(project: string): Promise<ProjectFile[]> {
     try {
       const folder = await this.folder(project)

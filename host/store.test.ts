@@ -597,3 +597,28 @@ test('Restart follows a checkpointed Paseo chat once without sending again', t =
   assert.equal(joined,'')
   assert.equal(launches,1)
 })
+
+test('Paseo execution needs a local grant, a project and a matching per-turn review', t => {
+  const c = setup(t)
+  const {messageId} = c.store.execute({type:'send', id:id(),threadId:'dm-doug',text:'Draft',model})
+  c.finish()
+  const {threadId} = c.store.execute({type:'promote',id:id(),sourceMessageId:messageId,title:'Demo'})
+  const send = {type:'send', threadId, model:'paseo/claude/test',text:'Work',execution:'full'}
+  assert.throws(()=>c.store.execute({...send,id:id()}),{status:403})
+  const grant = {type:'setTool',agentId:'doug',tool:'full',enabled:true,version:0}
+  assert.throws(()=>c.store.execute({...grant,id:id()},true),{status:403})
+  c.store.execute({...grant,id:id()})
+  const state = c.store.snapshot()
+  const confirmedPrompt = livePrompt('paseo/claude/test','Work',state.agents.find(a=>a.id==='doug'),
+    state.threads.find(t=>t.id===threadId),[], 'provider', [],[],false,'full')
+  const request = {...send,confirmedPrompt,id:id()}
+  assert.throws(()=>c.store.execute(request,true),{status:403})
+  assert.throws(()=>c.store.execute({...request,threadId:'dm-doug'}),{status:403})
+  assert.throws(()=>c.store.execute({...request,execution:undefined}),{status:409})
+  c.store.execute(request)
+  c.finish()
+  const input = launches(c.provider).at(-1)!.input
+  assert.deepEqual(input.execution,{mode:'full',folder:c.store.projectFolder(threadId!)})
+  assert.equal(input.automatic,undefined)
+  assert.equal(input.continuation,undefined)
+})
