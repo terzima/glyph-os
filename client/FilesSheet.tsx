@@ -6,6 +6,7 @@ import { Interrupted, titleFrom, type GlyphClient } from './connection'
 import { DocumentEditor, editable, freeStem, MAX_TEXT, nameIssue, nameOf, same, taken, type Revision } from './DocumentEditor'
 import { pickFile, pickVideo, type PickedFile, type PickFile } from './pickFile'
 import { MEDIA, progressOf, sendFile, sizeOf, TEXT } from './pickFileUpload'
+import { countAssets, useProjectAssets } from './ProjectAssets'
 import { Button, Sheet, Txt, useColors } from './ui'
 
 const MAX_FILE = 512 * 1024 * 1024
@@ -24,6 +25,8 @@ type Props = {
   project: string
   messages: Message[]
   onInsert(text: string): void
+  /** Opens the Library, where this project's saved assets are chosen. */
+  onLibrary(): void
 }
 
 // Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
@@ -34,8 +37,9 @@ const insertion = ({ name, kind }: ProjectFile, text: string) => kind === 'text'
   ? `File: ${name}\n\n${text}`
   : `Technical details of ${name}, read by FFprobe. The recording itself is not included and has not been watched or heard.\n\n${text}`
 
-export function FilesSheet({ approved, onApprove, narrow, onClose, client, project, messages, onInsert }: Props) {
+export function FilesSheet({ approved, onApprove, narrow, onClose, client, project, messages, onInsert, onLibrary }: Props) {
   const colors = useColors()
+  const { current: assets } = useProjectAssets(client, project)
   const [listing, setListing] = useState<Listing>()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -209,6 +213,16 @@ export function FilesSheet({ approved, onApprove, narrow, onClose, client, proje
           <Button label="Refresh" tone="muted" testID="files-refresh" disabled={Boolean(busy)} onPress={() => void load()} />
         </View>
         <Txt size={12.5} tone="muted">{pickFile ? 'Markdown or plain text up to 64 KB, video or audio up to 512 MB.' : 'Importing files isn’t available on this device yet. Use the Mac app.'}</Txt>
+
+        <View testID="files-project-assets" style={[frame, { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 14, paddingRight: 8, paddingVertical: 8 }]}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Txt weight="500">Project assets from Library</Txt>
+            <Txt size={12.5} tone="muted" testID="files-project-assets-count">{countAssets(assets)}</Txt>
+          </View>
+          <Button kind="soft" label="Open project assets in Library" testID="files-library" disabled={Boolean(busy)} onPress={onLibrary}>
+            <Txt weight="500">Open</Txt>
+          </Button>
+        </View>
 
         {listing && !files.length ? <View testID="files-empty" style={[frame, { padding: 18, gap: 4 }]}>
           <Txt weight="600">No files yet</Txt>

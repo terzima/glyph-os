@@ -194,7 +194,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
   const team = teamFor(agent, agents, model)
-  const automatic = team.length > 0 || agent?.tools?.some(id => id === 'inventory' || id === 'automaticMcp')
+  const automatic = team.length > 0 || agent?.tools?.some(id => id === 'knowledge' || id === 'inventory' || id === 'automaticMcp')
   const webSearch = Boolean(model && !action && !consult && canSearch(agent, model))
   const promptFor = (history: HistoryMode = 'provider') =>
     !model ? '' : livePrompt(model, draftText(state, key), agent, context, threadMessages, history, included, state.snapshot!.approvals, webSearch)
@@ -494,11 +494,11 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           select({ library, references: sheet.artifact.references, files: sources!, tool: 'cut', baseline: { name, revision: revision!, edits: edits! } })
           insert(text)
         } : undefined} /> : null}
-      {sheet?.kind === 'library' ? <LibrarySheet allowed={agent?.tools} key={key} client={client} narrow={narrow} selection={action} initialTool={sheet.tool}
+      {sheet?.kind === 'library' ? <LibrarySheet project={thread?.kind === 'project' ? thread.id : undefined} allowed={agent?.tools} key={key} client={client} narrow={narrow} selection={action} initialTool={sheet.tool}
         onPlay={(library, file) => void play({ library, name: file.name, revision: file.revision }, true, sheet.tool)}
         onClose={closeSheet} onUse={value => { select(value); closeSheet() }} /> : null}
       {sheet?.kind === 'files' && thread?.kind === 'project' ? (
-        <FilesSheet approved={approvedDocument} onApprove={({file,text}) => client.submit({
+        <FilesSheet onLibrary={() => setSheet({kind:'library'})} approved={approvedDocument} onApprove={({file,text}) => client.submit({
           type:'approve', kind:'document', threadId:key, version:approvedDocument?.version ?? 0, name:file.name, text
         })} key={key} client={client} project={key} narrow={narrow} onClose={closeSheet} messages={threadMessages}
           onInsert={insert} />

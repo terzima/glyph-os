@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { canConsult, viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
@@ -6,6 +6,8 @@ import { host } from './platform'
 import { PhoneAccess } from './PhoneAccess'
 import { ImportAgent } from './ImportAgent'
 import { Avatar, Button, Sheet, Txt, useColors, type ThemeName } from './ui'
+import { UsageTotals } from './UsagePanel'
+import { reportUsage } from './usageTotals'
 
 type SheetProps = { narrow: boolean; onClose(): void }
 
@@ -174,8 +176,10 @@ function PaseoModels({ client, model, status, providers, onRetry, onPick }: { cl
   </View>
 }
 
+const NO_MESSAGES: Message[] = []
+
 /** With preference set, this picks an agent’s saved model. Saved consultation overrides apply to Direct chats. */
-export function ModelSheet({ client, model, onPick, messages = [], title = 'Model & usage', preference, paseoOnly, ...sheet }: SheetProps & {
+export function ModelSheet({ client, model, onPick, messages = NO_MESSAGES, title = 'Model & usage', preference, paseoOnly, ...sheet }: SheetProps & {
   client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'; paseoOnly?: boolean
 }) {
   const consult = preference === 'consult'
@@ -195,18 +199,14 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
     }, () => { if (id !== request.current) return; setStatus('unknown'); setProviders(undefined) })
   }
   useEffect(() => { if (!consult) check() }, [client, consult, paseo])
-  const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
-  const measured = turns.filter(m => m.result?.inputTokens != null && m.result.outputTokens != null)
-  const tokens = measured.reduce((n, m) => n + m.result!.inputTokens! + m.result!.outputTokens!, 0)
-  const priced = turns.filter(m => m.result?.apiUsd != null)
-  const estimate = priced.reduce((n, m) => n + m.result!.apiUsd!, 0)
+  const { total: usage } = useMemo(() => reportUsage(messages), [messages])
   return (
     <Sheet title={title} tall testID="model-sheet" {...sheet}>
       {preference ? <Txt size={13} tone="muted">Choosing a model sends nothing. Save the profile to keep it.</Txt> : null}
-      {turns.length ? <View testID="usage" style={{ gap: 5 }}>
-        <Txt weight="600">This conversation · {turns.length} live replies</Txt>
-        <Txt>{measured.length ? tokens.toLocaleString() + ' tokens' : 'Tokens unknown'} · {priced.length ? '$' + estimate.toFixed(4) : 'Unknown'} API equivalent</Txt>
-        <Txt size={12} tone="muted">Token counts for {measured.length}/{turns.length} replies. Estimated API prices for {priced.length}/{turns.length}. Estimates use reported costs or standard rates for the requested Codex model when the serving model is unknown. Subscription charges may differ.</Txt>
+      {usage.runs ? <View testID="usage" style={{ gap: 5 }}>
+        <Txt weight="600">This conversation · {usage.runs} live {usage.runs === 1 ? 'reply' : 'replies'}</Txt>
+        <UsageTotals usage={usage} />
+        <Txt size={12} tone="muted">Estimates use reported costs or standard API rates for the requested Codex model when the serving model is unknown. They aren’t charges. Subscription costs may differ.</Txt>
       </View> : null}
       {paseoOnly ? <Txt tone="muted">This choice applies to the specialist for one consultation through Paseo.</Txt> : consult ? <Txt size={13} tone="muted">This preference applies to Direct consultations. Paseo chats use the specialist’s last Paseo chat model or the lead’s model.</Txt> : <View style={{ gap: 8 }}>
         <Txt weight="600">{preference ? 'Run through' : 'Run this conversation through'}</Txt>

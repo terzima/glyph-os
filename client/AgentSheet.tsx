@@ -1,8 +1,9 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
 import { agentTools, modelLabel, providerFor } from '../contracts'
 import type { Agent, AgentSkill, Command, Model } from '../contracts'
 import type { GlyphClient } from './connection'
+import { mcpAccess, type Tool } from './McpSheet'
 import { ModelSheet } from './sheets'
 import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
 
@@ -215,6 +216,7 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
         <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations. Provider software may have its own file access.</Txt>
         <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
         {Object.entries(agentTools).map(([id, { label }]) => permission(id, label))}
+        <McpAccess client={client} agent={agent} />
         <Txt weight="600">Paseo · automatic delegation</Txt>
         <Txt size={13} tone="muted">Allow {agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.</Txt>
         <Txt size={13} tone="muted">Up to two specialists per message and eight model calls including lookups. Session reuse pauses while delegation is on. A specialist uses their default Paseo model or follows the lead.</Txt>
@@ -226,6 +228,37 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       {section === 'automations' ? <Automations files={agent.profile?.automations ?? []} /> : null}
     </Sheet>
   )
+}
+
+function McpAccess({ client, agent }: { client: GlyphClient; agent: Agent }) {
+  const threads = client.getState().snapshot?.threads ?? []
+  const threadId = threads.find((thread) => thread.kind === 'dm' && thread.agentId === agent.id)?.id
+  const [attempt, setAttempt] = useState(0)
+  const [tools, setTools] = useState<Tool[] | null>(null)
+  const [problem, setProblem] = useState('')
+  useEffect(() => {
+    let open = true
+    setTools(null)
+    setProblem('')
+    if (!threadId) setProblem(`Open a direct chat with ${agent.name} to check their MCP tools.`)
+    else client.mcpTools(threadId).then((found) => { if (open) setTools(found) },
+      (error) => { if (open) setProblem(error instanceof Error ? error.message : 'Could not check MCP tools.') })
+    return () => { open = false }
+  }, [client, threadId, attempt])
+  const idle = agent.tools?.includes('automaticMcp') && tools && !tools.some(({ automatic }) => automatic)
+  return <View testID="agent-mcp" style={{ gap: 8 }}>
+    <Txt weight="600">MCP tools set up for {agent.name}</Txt>
+    {problem ? <Txt role="alert" testID="agent-mcp-problem">Unavailable. {problem}</Txt>
+      : !tools ? <Txt role="status">Loading…</Txt>
+      : !tools.length ? <Txt testID="agent-mcp-empty">None available on this device.</Txt> : null}
+    {tools?.map((tool) => <View key={tool.id} testID={'agent-mcp-' + tool.id}>
+      <Txt>{tool.label}</Txt>
+      <Txt size={13} tone="muted">{mcpAccess(tool, agent.tools)}</Txt>
+    </View>)}
+    {idle ? <Txt size={13} testID="agent-mcp-idle">Automatic MCP is on, but no tool listed here is approved for it.</Txt> : null}
+    <Txt size={13} tone="muted">Set up tools in mcp.json in Glyph’s data folder on the host Mac, using agent ID “{agent.id}”. Set “automatic” to true to approve automatic use and “paired” to true for paired devices. Run a tool manually from Tools in chat. Glyph connects to the server only when a tool runs.</Txt>
+    <Button kind="soft" label="Check again" testID="agent-mcp-refresh" onPress={() => setAttempt(attempt + 1)} />
+  </View>
 }
 
 function ProfileSection({ form, saved, index, busy, folder, onChange, onChoose }: {

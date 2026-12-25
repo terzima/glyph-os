@@ -47,7 +47,8 @@ function setup(t: TestContext) {
   const grant = (tool: string, more: object = {}) =>
     ({ id: tool, agent: 'doug', label: 'Read ' + tool, tool, command: process.execPath, args: [script, log], env: { TOKEN: SECRET }, ...more })
   const save = (...tools: object[]) => writeFileSync(file, JSON.stringify({ tools }), { mode: 0o600 })
-  const lines = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+  // The child can create the log before its first append finishes.
+  const lines = () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0,-1).map(line => JSON.parse(line)) : []
   const alive = () => lines().filter(({ pid }) => {
     try { return pid && process.kill(pid, 0) } catch { return false }
   })

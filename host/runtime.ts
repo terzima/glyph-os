@@ -1,4 +1,4 @@
-import { PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
+import { recoverPaseo, PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
 import { FileError } from './files.ts'
 import { SpeechError } from './transcribe.ts'
@@ -83,7 +83,7 @@ export class Runtime implements Provider {
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
       progress('Connecting to Paseo…')
-      return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic)
+      return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic, input.checkpoint)
     }
     const consult = async (peer: NonNullable<RunInput['specialist']>) => {
       progress('Consulting ' + peer.name + '…')
@@ -139,6 +139,23 @@ export class Runtime implements Provider {
       const reason = error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.'
       turn.evidence = delegations ? { state: 'completed', text: '', result: { delegations, error: reason } }
         : { state: 'failed', error: reason }
+    })
+  }
+
+  resume(...[id, model, handle, partial]: Parameters<NonNullable<Provider['resume']>>) {
+    const provider = providerFor(model)
+    const selected = modelId(model)
+    if (!this.enabled || !selected || !provider || provider === 'google') return
+    const turn = { controller:new AbortController(), evidence:{state:'running', text:partial} as Evidence }
+    this.turns.set(id, turn)
+    void recoverPaseo(id, provider, selected, handle, turn.controller.signal).catch(() => undefined).then(reply => {
+      if (!reply) {
+        this.turns.delete(id)
+        return
+      }
+      const { text, ...usage } = reply
+      if (provider === 'codex') usage.apiUsd ??= codexEstimate(selected, usage)
+      turn.evidence = { state:'completed', text, result:{ ...usage, recovered:true } }
     })
   }
 

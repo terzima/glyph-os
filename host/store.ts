@@ -14,7 +14,7 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql', '002.sql', '003.sql', '004.sql', '005.sql', '006.sql']
+const migrations = ['001.sql', '002.sql', '003.sql', '004.sql', '005.sql', '006.sql', '007.sql']
 const CONTEXT_MESSAGES = 20
 const MAX_DOCUMENT = 64 * 1024
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
@@ -56,6 +56,12 @@ export class Store {
         if (providerFor(run.model)) this.settle(run, 'done', 'canceled', '')
       }
     })
+    if (provider.resume) {
+      for (const run of this.runs('attached')) {
+        const saved = this.db.prepare('SELECT checkpoint FROM runs WHERE messageId=?').get(run.id)?.checkpoint
+        if (saved && viaPaseo(run.model)) provider.resume(run.id, run.model, JSON.parse(String(saved)), run.text)
+      }
+    }
   }
 
   close() {
@@ -131,7 +137,7 @@ export class Store {
     }
     // Sources are foreign keys, and dropping one would misstate where the memory came from.
     if (missing.some(({ sourceId }) => sourceId && !this.db.prepare(
-      "SELECT 1 FROM messages WHERE id=? AND role='assistant' AND status='completed'").get(sourceId))) {
+      "SELECT 1 FROM messages WHERE id=? AND status='completed'").get(sourceId))) {
       return 'The reply it came from is not on this Mac.'
     }
   }
@@ -192,8 +198,9 @@ export class Store {
         return { ...(this.profiles?.read(seed) ?? seed), tools: JSON.parse(String(tools)) as string[], toolVersion: Number(toolVersion) }
       })
     const work = this.projectWork()
-    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds FROM threads ORDER BY seq')
-      .all().map(({ sourceMessageId, brief, sourceIds, ...thread }) => ({ ...thread,
+    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds, assets FROM threads ORDER BY seq')
+      .all().map(({ sourceMessageId, brief, sourceIds, assets, ...thread }) => ({ ...thread,
+        ...(assets ? { assets: JSON.parse(String(assets)) } : {}),
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}),
         ...(work.has(String(thread.id)) ? { work: work.get(String(thread.id)) } : {}),
@@ -315,7 +322,15 @@ export class Store {
           return !!member && this.db.prepare('SELECT toolVersion FROM agents WHERE id=?').get(id)?.toolVersion === member.peer.toolVersion
         }
       }
-      return { model: run.model, agent: null, messages: [], ...prepared }
+      const input: RunInput = { model: run.model, agent: null, messages: [], ...prepared }
+      if (viaPaseo(run.model) && !input.action && !input.automatic && !input.specialist) {
+        input.checkpoint = handle => {
+          const saved = this.db.prepare("UPDATE runs SET checkpoint=? WHERE messageId=? AND phase='attached'")
+            .run(JSON.stringify(handle), run.id)
+          if (!saved.changes) throw new Error('Run no longer active')
+        }
+      }
+      return input
     }
     const agent = this.db.prepare('SELECT a.name, a.role FROM threads t JOIN agents a ON a.id = t.agentId WHERE t.id = ?')
       .get(run.threadId) as { name: string; role: string } | undefined
@@ -345,7 +360,7 @@ export class Store {
   }
 
   private setPhase(messageId: string, phase: Run['phase']) {
-    this.db.prepare('UPDATE runs SET phase = ? WHERE messageId = ?').run(phase, messageId)
+    this.db.prepare('UPDATE runs SET phase = ?, checkpoint = NULL WHERE messageId = ?').run(phase, messageId)
     if (phase === 'launching') this.record(messageId, phase)
   }
 
@@ -362,6 +377,15 @@ export class Store {
       // Fence late delivery in the same transaction as the receipt lookup.
       case 'recover':
         return {}
+      case 'assets': {
+        const { threadId, library, files, references, version } = command
+        const row = this.db.prepare("SELECT assets FROM threads WHERE kind='project' AND id=?").get(threadId)
+        if (!row || this.workState(threadId).archived) throw new CommandError(409, 'Open an active project to save assets.')
+        const prior = row.assets ? JSON.parse(String(row.assets)) : undefined
+        if ((prior?.version ?? 0) !== version) throw new CommandError(409, 'Project assets changed. Reopen the Library before saving.')
+        this.db.prepare('UPDATE threads SET assets=? WHERE id=?').run(JSON.stringify({ version:version+1, library, files, references }),threadId)
+        return { threadId }
+      }
       case 'approve': {
         const { threadId, kind, version, name } = command
         if (this.thread(threadId).kind !== 'project') throw new CommandError(400, 'Start a project before approving a version.')
@@ -385,8 +409,8 @@ export class Store {
         if (prior && (prior.sourceId ?? undefined) !== sourceId) throw new CommandError(409, 'Keep the original source.')
         if (sourceId) {
           const source = this.message(sourceId)
-          if (source.status !== 'completed' || source.role !== 'assistant' || (!prior && status !== 'proposed')) {
-            throw new CommandError(400, 'Save a completed reply as a proposal before activating it.')
+          if (source.status !== 'completed' || (!prior && status !== 'proposed')) {
+            throw new CommandError(400, 'Save a completed message as a proposal before activating it.')
           }
         }
         if (scope === 'agent' && !this.db.prepare('SELECT id FROM agents WHERE id=?').get(target)) throw new CommandError(404, 'Agent unavailable.')
@@ -442,7 +466,7 @@ export class Store {
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
           const team = teamFor(agent, state.agents, command.model)
-          if (!selected && !consult && agent && (team.length || grants.includes('inventory') || grants.includes('automaticMcp'))) {
+          if (!selected && !consult && agent && (team.length || grants.includes('knowledge') || grants.includes('inventory') || grants.includes('automaticMcp'))) {
             automatic = { agent: agent.id, remote, ...(team.length ? { team } : {}) }
             webSearch = false
           }
@@ -465,7 +489,7 @@ export class Store {
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
-        this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
+        this.db.prepare("INSERT INTO runs(messageId,phase) VALUES (?, 'queued')").run(messageId)
         if (prompt) this.prompts.set(messageId, { threadId: thread.id, automatic, continuation, prompt, action: command.action, specialist, webSearch, grants })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
@@ -684,6 +708,22 @@ function parse(input: unknown): Command {
   switch (type) {
     case 'recover':
       return { id: id('id'), type }
+    case 'assets': {
+      const { version, files, references } = fields
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || !Array.isArray(files) ||
+        !Array.isArray(references) || files.length + references.length > 16) throw new CommandError(400, 'Choose up to 16 project assets.')
+      const seen = new Set<string>()
+      const selection = (items: unknown[]) => items.map(item => {
+        const { name, revision } = (item ?? {}) as {name?:string; revision?:string}
+        if (typeof name !== 'string' || !name.trim() || name.length > 200 || /^[.]|[\/\\\p{Cc}\p{Surrogate}]/u.test(name) ||
+          typeof revision !== 'string' || !revision || revision.length > 200 || seen.has(name.normalize().toLowerCase())) {
+          throw new CommandError(400, 'Choose distinct files from the Library.')
+        }
+        seen.add(name.normalize().toLowerCase())
+        return { name, revision }
+      })
+      return { id:id('id'), type, threadId:id('threadId'), version, library:id('library'), files:selection(files), references:selection(references) }
+    }
     case 'approve': {
       const { kind, version } = fields
       if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) throw new CommandError(400, 'Invalid approval')

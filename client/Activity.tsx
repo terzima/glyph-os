@@ -3,6 +3,8 @@ import { Pressable, useWindowDimensions, View } from 'react-native'
 import { modelLabel, providerFor, viaPaseo, type Delegation, type Message } from '../contracts'
 import type { ClientState } from './connection'
 import { Avatar, Button, Icon, Sheet, Txt, useColors } from './ui'
+import { Segments, UsagePanel } from './UsagePanel'
+import { costText, reportUsage, tokenText } from './usageTotals'
 
 const RECENT_FOR = 24 * 60 * 60 * 1000
 const RECENT_LIMIT = 8
@@ -52,6 +54,12 @@ function detailOf(message: Message) {
   return isActive(message) ? '' : message.text.trim()
 }
 
+/** Only reported figures. A reply with none adds nothing to its row. */
+function usageOf(message: Message) {
+  const { total } = reportUsage([message])
+  return [total.tokens.some && tokenText(total, true), total.api.some && `${costText(total)} API equivalent`].filter(Boolean).join(' · ')
+}
+
 function elapsed(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   const minutes = Math.floor(seconds / 60)
@@ -78,6 +86,7 @@ export function Activity({ state, onOpen, onCancel }: Props) {
   const narrow = useWindowDimensions().width < 760
   const { agents, threads, messages } = state.snapshot!
   const [open, setOpen] = useState(false)
+  const [view, setView] = useState<'work' | 'usage'>('work')
   const [now, setNow] = useState(Date.now)
   const { active, attention, recent } = useMemo(() => collect(messages, Date.now()), [messages, open])
   const live = state.status === 'live'
@@ -89,8 +98,8 @@ export function Activity({ state, onOpen, onCancel }: Props) {
     return () => clearInterval(timer)
   }, [ticking])
 
-  const describe = (message: Message) => {
-    const thread = threads.find(({ id }) => id === message.threadId)
+  const describe = (threadId: string) => {
+    const thread = threads.find(({ id }) => id === threadId)
     const index = agents.findIndex(({ id }) => id === thread?.agentId)
     const agent = agents[index]
     const title = thread?.kind === 'dm' ? agent?.name ?? thread.title : thread?.title ?? 'Conversation'
@@ -100,17 +109,20 @@ export function Activity({ state, onOpen, onCancel }: Props) {
   const only = active.length === 1 ? active[0] : undefined
   const summary = [
     attention.length ? `${attention.length} ${attention.length === 1 ? 'needs' : 'need'} attention` : '',
-    only ? `${describe(only).title}: ${stageOf(only)}` : active.length ? `${active.length} active` : '',
-    !attention.length && !active.length && recent[0] ? `${describe(recent[0]).title}: ${stageOf(recent[0])}` : '',
+    only ? `${describe(only.threadId).title}: ${stageOf(only)}` : active.length ? `${active.length} active` : '',
+    !attention.length && !active.length && recent[0] ? `${describe(recent[0].threadId).title}: ${stageOf(recent[0])}` : '',
   ].filter(Boolean).join(' · ')
 
+  const hasLive = useMemo(() => messages.some(({ role, model }) => role === 'assistant' && providerFor(model)), [messages])
+
   const row = (message: Message) => {
-    const { title, agent, index, owner } = describe(message)
+    const { title, agent, index, owner } = describe(message.threadId)
     const running = isActive(message)
     const stoppable = running || message.status === 'unknown'
     const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === message.id)
     const stage = stopping ? live ? 'Stopping…' : 'Will stop when reconnected' : stageOf(message)
     const detail = detailOf(message)
+    const usage = usageOf(message)
     const alert = message.status === 'unknown' || Boolean(message.result?.error)
     // createdAt is when the request was made. The host does not report a finish time.
     const time = running && live ? elapsed(now - message.createdAt) : `Started ${clock(message.createdAt, now)}`
@@ -131,6 +143,8 @@ export function Activity({ state, onOpen, onCancel }: Props) {
               <Txt numberOfLines={1} weight="600">{title}</Txt>
               <Txt size={12.5} tone={alert || running ? 'accent' : 'muted'} testID={`activity-stage-${message.id}`}>{stage}</Txt>
               <Txt size={12} tone="muted">{[owner && `With ${owner}`, model, time].filter(Boolean).join(' · ')}</Txt>
+              {usage ? <Txt size={12} tone="muted">{usage}</Txt> : null}
+              {message.result?.recovered ? <Txt size={12.5} weight="500" testID={`activity-recovered-${message.id}`}>Recovered after the Glyph host was interrupted.</Txt> : null}
               {detail ? <Txt numberOfLines={alert ? 4 : 1} size={12.5} tone={alert ? 'ink' : 'muted'}>{detail}</Txt> : null}
             </View>
             {stoppable ? null : <Icon name="forward" size={14} color={colors.muted} />}
@@ -167,10 +181,11 @@ export function Activity({ state, onOpen, onCancel }: Props) {
 
   return (
     <>
-      {summary ? (
+      {summary || hasLive ? (
         <View style={{ borderTopWidth: 1, borderColor: colors.line, padding: 8 }}>
           <Pressable
-            role="button" aria-label={`Activity, ${summary}`} testID="open-activity" onPress={() => { setNow(Date.now()); setOpen(true) }}
+            role="button" aria-label={`Activity, ${summary || 'View usage'}`} testID="open-activity"
+            onPress={() => { setNow(Date.now()); setView(summary ? 'work' : 'usage'); setOpen(true) }}
             style={(press) => ({
               flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 13, outlineColor: colors.accent,
               backgroundColor: press.pressed || (press as { hovered?: boolean }).hovered ? colors.soft : 'transparent',
@@ -183,19 +198,26 @@ export function Activity({ state, onOpen, onCancel }: Props) {
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Txt size={13} weight="600">Activity</Txt>
-              <Txt numberOfLines={1} size={12.5} tone="muted" testID="activity-summary">{summary}</Txt>
+              <Txt numberOfLines={1} size={12.5} tone="muted" testID="activity-summary">{summary || 'View usage'}</Txt>
             </View>
             <Icon name="up" size={14} color={colors.muted} />
           </Pressable>
         </View>
       ) : null}
       {open ? (
-        <Sheet title="Activity" testID="activity-sheet" narrow={narrow} onClose={() => setOpen(false)}>
+        <Sheet title="Activity" testID="activity-sheet" tall narrow={narrow} page={view} onClose={() => setOpen(false)}
+          header={<View style={{ paddingHorizontal: 22, paddingVertical: 8 }}>
+            <Segments label="Activity view" testID="activity-view" items={[{ id: 'work', label: 'Work' }, { id: 'usage', label: 'Usage' }]} value={view} onChange={(next) => setView(next)} />
+          </View>}>
           {live ? null : <Txt size={12.5} tone="muted" testID="activity-offline">Not connected. Showing the last known state.</Txt>}
-          {section('Needs attention', attention)}
-          {section('Active', active)}
-          {section('Recent', recent)}
-          {summary ? null : <Txt tone="muted">No recent activity.</Txt>}
+          {view === 'usage' ? (
+            <UsagePanel messages={messages} titleOf={(threadId) => describe(threadId).title} onOpen={(threadId) => { setOpen(false); onOpen(threadId) }} />
+          ) : <>
+            {section('Needs attention', attention)}
+            {section('Active', active)}
+            {section('Recent', recent)}
+            {summary ? null : <Txt tone="muted">No recent activity.</Txt>}
+          </>}
         </Sheet>
       ) : null}
     </>

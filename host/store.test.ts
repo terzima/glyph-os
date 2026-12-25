@@ -540,3 +540,60 @@ test('live hosts refuse simulated sends and agent spoofing on new chats', t => {
   assert.throws(() => store.execute({ type: 'send', id: id(), threadId: 'dm-lola', text: 'hello', model }), /connected model/)
   assert.equal(store.snapshot().messages.length, 0)
 })
+
+test('Project assets survive restart, resist stale edits and disclose names only with inventory access', t => {
+  const c = setup(t)
+  const { messageId } = c.store.execute({ id: id(), type: 'send', threadId: 'dm-doug', text: 'Shoot', model })
+  c.finish()
+  const { threadId } = c.store.execute({ id:id(), type:'promote', title:'Launch', sourceMessageId:messageId })
+  const save = { type:'assets', id:id(), threadId, version:0, library:'local',
+    files:[{name:'clip.mov',revision:'r1'}], references:[{name:'style.mp4',revision:'r2'}] }
+  c.store.execute(save)
+  c.restart()
+  c.store.execute(save)
+  assert.throws(() => c.store.execute({...save,id:id()}), {status:409})
+  for (const name of ['../secret','CLIP.MOV']) {
+    assert.throws(() => c.store.execute({...save,id:id(),version:1,references:[{name,revision:'r'}]}), {status:400})
+  }
+  const state = c.store.snapshot()
+  const project = state.threads.find(thread => thread.id === threadId)!
+  assert.equal(project.assets?.version,1)
+  const prompt = (tools:string[]) => livePrompt('codex/test','Help',{...state.agents[0],tools},project,[])
+  assert.doesNotMatch(prompt([]), /clip.mov|style.mp4/)
+  assert.match(prompt(['inventory']), /Glyph OS[\s\S]*"sources":\["clip.mov"\],"references":\["style.mp4"\]/)
+  c.store.execute({...save,id:id(),version:1,files:[],references:[]})
+  assert.equal(c.store.snapshot().threads.find(thread => thread.id === threadId)?.assets?.version,2)
+})
+
+test('Restart follows a checkpointed Paseo chat once without sending again', t => {
+  const dir = mkdtempSync(join(tmpdir(),'glyph-rejoin-'))
+  const handle = { agentId:'agent',workspaceId:'workspace' }
+  let save: RunInput['checkpoint']
+  let launches = 0
+  let joined = ''
+  const open = () => new Store(join(dir,'db'), {
+    launch(_, input) { launches++; save = input.checkpoint },
+    resume(id, _, checkpoint) { assert.deepEqual(checkpoint,handle); joined = id },
+    lookup: () => joined ? { state:'completed',text:'Back',result:{recovered:true} } : { state:'running',text:'Working' },
+    cancel() {}, close() {},
+  })
+  let store = open()
+  t.after(() => { store.close(); rmSync(dir,{recursive:true,force:true}) })
+  const state = store.snapshot()
+  const model = 'paseo/codex/test'
+  const confirmedPrompt = livePrompt(model,'Go',state.agents.find(a=>a.id==='doug'),state.threads.find(t=>t.id==='dm-doug'),[])
+  const {messageId} = store.execute({type:'send',model,text:'Go',threadId:'dm-doug',id:id(),confirmedPrompt})
+  store.pump()
+  save!(handle)
+  store.close()
+  store = open()
+  store.pump()
+  assert.equal(joined,messageId)
+  assert.equal(messageIn(store.snapshot(),messageId).result?.recovered,true)
+  joined = ''
+  store.close()
+  store = open()
+  store.pump()
+  assert.equal(joined,'')
+  assert.equal(launches,1)
+})

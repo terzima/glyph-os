@@ -560,6 +560,8 @@ test('J03: review a proposal, keep it in fresh context, revoke it and export its
   const reply = (await state()).messages.at(-1)
   await ui('open-memory').click()
   await ui('memory-propose').click()
+  const owner = (await state()).messages.find(m => m.text === 'Earlier discussion')
+  assert.match(await ui('memory-reply-'+owner.id).innerText(), /You[\s\S]*Earlier discussion/)
   await ui('memory-reply-'+reply.id).click()
   await ui('memory-kind-preference').click()
   await ui('memory-text').fill('Use saffron captions.')

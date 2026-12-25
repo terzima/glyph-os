@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
-import type { LibraryInfo, ProjectFile, ToolRequest } from '../contracts'
+import type { LibraryInfo, MediaSelection, ProjectFile, ToolRequest } from '../contracts'
 import { Interrupted, type GlyphClient } from './connection'
 import { nameIssue } from './DocumentEditor'
 import { host } from './platform'
 import { DropZone } from './DropZone'
 import { pickFile, pickVideo, type PickedFile, type PickFile } from './pickFile'
 import { libraryIssue, progressOf, sendFile } from './pickFileUpload'
+import { checkAssets, MAX_ASSETS, ProjectAssetsPanel, useProjectAssets, type Asset, type AssetRole } from './ProjectAssets'
 import { Button, Sheet, Txt, useColors } from './ui'
 
 type Props = {
   client: GlyphClient
   narrow: boolean
   onClose(): void
+  /** Project thread ID. Its saved assets show here and can be edited. */
+  project?: string
   allowed?: string[]
   selection?: ToolRequest
   /** Tool to open with. Files already selected stay selected. */
@@ -32,8 +35,9 @@ const plain = (name: string) => name.normalize().toLowerCase()
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).join(', ')
 
-export function LibrarySheet({ allowed, client, narrow, onClose, selection, initialTool, onUse, onPlay }: Props) {
+export function LibrarySheet({ allowed, client, narrow, onClose, selection, initialTool, onUse, onPlay, project }: Props) {
   const colors = useColors()
+  const { current, archived } = useProjectAssets(client, project)
   const [info, setInfo] = useState<LibraryInfo>()
   const [toolId, setToolId] = useState(initialTool ?? selection?.tool ?? AUTO)
   /** In the order chosen, which is the order the tool receives. */
@@ -43,6 +47,9 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   const revising = selection?.baseline
   const [adding, setAdding] = useState<'clip' | 'reference'>(revising ? 'reference' : 'clip')
   const [filter, setFilter] = useState('')
+  const [projectOnly, setProjectOnly] = useState(false)
+  /** Shown beside the save button, since the top of the sheet may be out of view. */
+  const [assetError, setAssetError] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -55,6 +62,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   const run = async (label: string, fallback: string, work: () => Promise<void>) => {
     setBusy(label)
     setError('')
+    setAssetError('')
     setNotice('')
     try { await work() }
     catch (failure) { setError(reason(failure, fallback)) }
@@ -209,8 +217,64 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
     : unchanged ? `Still frames: shared with Codex from ${references.length ? 'clips and references' : 'clips'}.`
       : 'Still frames: sharing turns off because the selection changed. Turn it on again beside your message.'
   const files = info?.files ?? []
+
+  const assets = checkAssets(current, files)
+  const elsewhere = Boolean(assets.length && info && current?.library !== info.id)
+  const savedAs = (name: string) => assets.find((asset) => plain(asset.name) === plain(name))
+  const added = (picks: MediaSelection) => picks.filter(({ name }) => !savedAs(name))
+  const fresh = added(chosen).length
+  const older = chosen.filter(({ name, revision }) => { const saved = savedAs(name); return saved && saved.revision !== revision })
+  const otherRole = [...picked.filter(({ name }) => savedAs(name)?.role === 'references'), ...references.filter(({ name }) => savedAs(name)?.role === 'files')]
+  const over = assets.length + fresh - MAX_ASSETS
+  const saveBlock = !chosen.length ? '' : archived ? 'Reopen this project to save assets.'
+    : elsewhere ? 'Project assets come from another Library folder. Clear them to save from this one.'
+      : fresh && over > 0 ? `A project holds up to ${MAX_ASSETS} assets. Remove ${over} to save this selection.` : ''
+  const saveHint = saveBlock || (elsewhere ? '' : [
+    older.length ? `The project has an earlier version of ${namesOf(older)}. Update it under Project assets.` : '',
+    otherRole.length ? `Saved in the project with a different role: ${namesOf(otherRole)}. Remove it there first to change that.` : '',
+  ].filter(Boolean).join('\n'))
+  const savedAlready = Boolean(chosen.length && !fresh && !saveHint)
+
+  const saveAssets = (next: { files: MediaSelection; references: MediaSelection }) => info && project && run('Saving project assets…', 'Could not save project assets. Try again.', async () => {
+    const bare = (picks: MediaSelection) => picks.map(({ name, revision }) => ({ name, revision }))
+    // The version on screen, so a change from another device is refused instead of overwritten.
+    try { await client.submit({ type: 'assets', threadId: project, version: current?.version ?? 0, library: info.id, files: bare(next.files), references: bare(next.references) }) }
+    catch (failure) { setAssetError(reason(failure, 'Could not save project assets. Try again.')) }
+  })
+  const saved = { files: current?.files ?? [], references: current?.references ?? [] }
+  const saveSelection = () => saveAssets({ files: [...saved.files, ...added(picked)], references: [...saved.references, ...added(references)] })
+  const removeAsset = ({ name, role }: Asset) => saveAssets({ ...saved, [role]: saved[role].filter((asset) => asset.name !== name) })
+  const updateAsset = ({ name, role }: Asset) => {
+    const revision = files.find((file) => file.name === name)?.revision
+    if (revision) void saveAssets({ ...saved, [role]: saved[role].map((asset) => asset.name === name ? { name, revision } : asset) })
+  }
+
+  const referenceBlock = !cut ? 'This agent can’t make drafts, so references can’t be used.'
+    : !auto && tool?.id !== 'cut' ? `Choose ${revising ? '' : 'Automatic or '}${cut.label} to use references.`
+      : !picked.every(({ name }) => accepts(cut, name)) ? 'References can’t be combined with the selected documents.' : ''
+  /** Adds to the selection. Files already chosen keep their role and order. */
+  const selectAssets = (role: AssetRole) => {
+    const left: string[] = []
+    const more: MediaSelection = []
+    for (const { name, revision, state } of assets.filter((asset) => asset.role === role)) {
+      if ((role === 'files' ? picked : examples).some((pick) => pick.name === name)) continue
+      const usable = role === 'references' || references.length ? cut && accepts(cut, name) && !(role === 'references' && music(name))
+        : tool ? accepts(tool, name) : tools.some((each) => accepts(each, name))
+      if (state !== 'ready') left.push(`${name} (${state === 'changed' ? 'changed' : state === 'missing' ? 'missing' : 'can’t be checked'})`)
+      else if ((role === 'files' ? examples : picked).some((pick) => pick.name === name)) left.push(`${name} (already chosen as ${role === 'files' ? 'a reference' : 'a source'})`)
+      else if (!usable) left.push(`${name} (can’t be used with this choice)`)
+      else more.push({ name, revision })
+    }
+    if (role === 'files') setPicked([...picked, ...more])
+    else setExamples([...examples, ...more])
+    setError('')
+    setNotice([more.length ? `Selected ${namesOf(more)}.` : left.length ? '' : 'These are already selected.', left.length ? `Not selected: ${left.join(', ')}.` : ''].filter(Boolean).join('\n'))
+  }
+
+  const scoped = projectOnly && assets.length > 0 && !elsewhere
+  const listed = scoped ? files.filter(({ name }) => savedAs(name)) : files
   const filterable = files.length >= FILTER_FROM
-  const visible = filterable ? files.filter(({ name }) => plain(name).includes(plain(filter.trim()))) : files
+  const visible = filterable ? listed.filter(({ name }) => plain(name).includes(plain(filter.trim()))) : listed
 
   const ready = Boolean(info?.available) && !busy
   const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 } as const
@@ -223,8 +287,11 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
           <Txt size={13}>{disclosure}</Txt>
           {sharing ? <Txt size={13} testID="library-sharing">{sharing}</Txt> : null}
         </View> : null}
+        {assetError ? <Txt role="alert" size={13} tone="accent" testID="project-assets-error">{assetError}</Txt> : null}
+        {project && saveHint ? <Txt size={13} tone="muted" testID="project-assets-hint">{saveHint}</Txt> : null}
         <View style={[row, { justifyContent: 'flex-end' }]}>
-          <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1 }}>{problem || summary}</Txt>
+          <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1, minWidth: project ? narrow ? '100%' : 160 : undefined }}>{problem || summary}</Txt>
+          {project ? <Button kind="soft" label={savedAlready ? 'Saved to project' : 'Save to project'} testID="project-assets-save" disabled={!ready || !fresh || Boolean(saveBlock)} onPress={() => void saveSelection()} /> : null}
           <Button kind="primary" label={auto ? 'Attach' : 'Use in next message'} testID="library-use" disabled={!ready || Boolean(problem)}
             onPress={() => { if (auto || tool) onUse({
               tool: tool?.id ?? AUTO, library: info.id, files: picked,
@@ -281,9 +348,15 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
             })}
           </View> : null}
         {drafting && adding === 'reference' ? <Txt size={13} tone="muted">References show the style you want. Their footage is never used in the edit.</Txt> : null}
+        {project ? <ProjectAssetsPanel assets={assets} elsewhere={elsewhere} archived={archived} disabled={!ready} referenceBlock={referenceBlock} revising={Boolean(revising)}
+          onSelect={selectAssets} onRemove={(asset) => void removeAsset(asset)} onUpdate={updateAsset} onClear={() => void saveAssets({ files: [], references: [] })} /> : null}
+        {project && assets.length && !elsewhere ? <Pressable role="checkbox" aria-checked={scoped} aria-label="Project assets only" testID="library-project-only" onPress={() => setProjectOnly(!projectOnly)}
+          style={{ alignSelf: 'flex-start', minHeight: 40, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: scoped ? colors.accent : colors.line, backgroundColor: scoped ? colors.soft : 'transparent' }}>
+          <Txt weight="500">Project assets only</Txt>
+        </Pressable> : null}
         {filterable ? <TextInput aria-label="Filter files by name" testID="library-filter" placeholder="Filter by name" placeholderTextColor={colors.muted} value={filter} onChangeText={setFilter}
           style={{ minHeight: 42, paddingHorizontal: 13, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.base, color: colors.ink, fontSize: 16 }} /> : null}
-        {files.length && !visible.length ? <Txt role="status" testID="library-no-match" tone="muted">No files match that name.</Txt> : null}
+        {files.length && !visible.length ? <Txt role="status" testID="library-no-match" tone="muted">{scoped ? listed.length ? 'No project assets match that name.' : 'None of the project’s assets are in this folder.' : 'No files match that name.'}</Txt> : null}
 
         {files.length ? <View role="group" aria-label="Files" testID="library-files" style={{ gap: 2 }}>
           {visible.map((file) => {
@@ -295,6 +368,8 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
               : drafting && adding === 'reference' && music(file.name) ? 'References must be videos'
               : auto ? autoBlock(file.name) : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
                 : tool && tool.limit > 1 && total >= tool.limit ? `Limit of ${tool.limit} reached` : ''
+            const asset = project && !elsewhere ? savedAs(file.name) : undefined
+            const detail = [blocked || role, asset ? `Project ${asset.role === 'files' ? 'source' : 'reference'}${asset.state === 'changed' ? ', changed since saved' : ''}` : ''].filter(Boolean).join(' · ')
             return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <Pressable role="checkbox" aria-checked={Boolean(mark)} aria-label={reference ? `${file.name}, reference ${reference}` : order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
                 testID={`library-file-${file.name}`} disabled={!ready || Boolean(blocked) || Boolean(order && revising)} onPress={() => toggle(file)}
@@ -304,7 +379,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Txt numberOfLines={1}>{file.name}</Txt>
-                  {blocked || role ? <Txt size={12} tone="muted">{blocked || role}</Txt> : null}
+                  {detail ? <Txt size={12} tone="muted">{detail}</Txt> : null}
                 </View>
               </Pressable>
               {file.revision && /\.(mp4|mov|webm|m4v)$/i.test(file.name)

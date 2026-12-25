@@ -25,7 +25,9 @@ Use Apple silicon macOS 14+, Node 26 at `/opt/homebrew/bin/node` or `/usr/local/
 7. Pick **Read documents** or **Make a draft**, select inputs in order and choose **Use in next message**. Send directions to a live model. Documents include their names and text. Video sends format, timings and available speech, including matching subtitle text. With direct Codex you can enable **Share sample frames with Codex** for one cut. Up to 24 still images go to OpenAI. The full video and its audio stay local. Fast action between samples can be missed. The selection clears on send. Previous replies may still be in conversation history.
 8. For titles and captions, attach your clips and ask for the wording or speech captions. For background music, include one MP3, WAV or M4A you have rights to use. It starts at the beginning and ends when the track or video ends. Drafts require FFmpeg and FFprobe in a Homebrew bin folder. Optional local faster-whisper uses `~/.local/share/glyph-os/speech/env/bin/python` and `~/.local/share/glyph-os/speech/model` (a local model directory). Recognition covers up to the first 15 minutes per clip. Check timings. Give explicit times for silent footage. Use **Review draft** to watch the new MP4. Choose **Comment here** at the issue, add a note and choose **Prepare revision**. Check the message and send to make a separate cut from the original inputs. **Show in Finder** also works for external playback. Keep its JSON edit list and any generated SRT subtitles with the originals.
 
-**Model & usage** totals completed live replies in the current thread. One project per deliverable keeps its costs together. Estimates are stored at reply time. Claude supplies an estimate when available. For supported Codex models we apply [standard API text rates](https://developers.openai.com/api/docs/pricing/) dated 2026-12-23 to measured tokens using the reported model or the selected ID. Unknown prices are excluded with coverage shown. These figures exclude external work and are not a bill.
+In a project, select sources and inspiration references in **Library** and choose **Save to project**. Up to 16 revision links follow the project across devices. Select them again under **Project assets** to attach them. Review changed versions under **Manage**. Removing links leaves the originals alone. Search filters filenames.
+
+**Activity → Usage** groups work by task or model over 7 days, 30 days or all time. Specialist costs are included once. **Model & usage** covers the current thread. One project per deliverable keeps its costs together. Estimates are stored at reply time. Claude supplies an estimate when available. For supported Codex models we apply [standard API text rates](https://developers.openai.com/api/docs/pricing/) dated 2026-12-23 to measured tokens using the reported model or the selected ID. Unknown prices are excluded with coverage shown. These figures exclude external work and are not a bill.
 
 ### Review and hand off work
 
@@ -45,7 +47,7 @@ The lead can send up to two specialists a brief, once each, in parallel or seque
 
 Automatic delegation starts isolated sessions. A turn can use four lead calls and two calls per specialist including one lookup each. Specialist responses sent back to the lead are limited to 6,000 characters each. Inspect **Details** for assignments, results and available usage. The main total includes specialists. **Activity** in the sidebar shows active work, recent replies and failures. Stop there to cancel the whole turn. If interrupted, verify the outcome in Paseo before trying again.
 
-Use **Files → Save a reply** in a project to keep an individual answer as Markdown, or **Memory → From a reply** to propose a lasting note. Copy preserves original Markdown. On Mac, external links are copied for opening in a browser.
+Use **Files → Save a reply** in a project to keep an individual answer as Markdown, or **Memory → From a message** to propose a lasting note. Copy preserves original Markdown. On Mac, external links are copied for opening in a browser.
 
 ### Optional background host
 
@@ -77,6 +79,8 @@ Open **Memory** in a conversation. Add a note directly or select a reply, trim i
 Choose a Library folder on the Mac, then use **Memory → Export all versions** to write a new Markdown archive under `Brain/`. It includes proposed and revoked versions too. The host keeps the working records in SQLite. The export is for reading. For transfer use **Save snapshot**, copy the unedited `Memory-snapshot-*.md` to the destination Library’s `Brain/` folder, then **Restore snapshot** and review the preview. Existing conflicts and missing targets are protected. Notes tied to absent replies, agents or projects may be blocked. This transfers memory only. No automatic sync runs.
 
 #### Bring notes into Memory
+
+**Agent avatar → Tools → Search Knowledge** allows automatic searches of Library/Knowledge during ordinary chats. A search shares up to five matching excerpts with the provider. It excludes Brain and does not activate new memory. Automatic Library search also shares saved project source and reference names. With that permission off, the project context shows counts only. Use **Context** to inspect the prompt. Agents receive a short guide to the app and the current conversation. They have no screen access.
 
 **Memory → From notes** searches the **Knowledge** subfolder of the Library you selected. Put Markdown notes there, including nested folders. An empty search lists up to 20 notes. Search matches a phrase in the filename or body. Paired owner devices can read this folder. Use a dedicated folder with notes you intend to share. Glyph skips hidden files, links and files over 256 KiB. Each scan stops at 5,000 entries, eight levels or 32 MiB.
 

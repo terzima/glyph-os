@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { validModelId } from '../contracts/index.ts'
-import type { RunInput } from './provider.ts'
+import type { RunInput, PaseoCheckpoint } from './provider.ts'
 import type { ChatResult } from './cli.ts'
 
 const VERSION = '0.22.4'
@@ -32,7 +32,13 @@ type StreamEvent = { type: string; item?: { type: string; text?: string; message
 type Snapshot = { updatedAt: string; status: string; archivedAt?: string | null; workspaceId: string }
 type Finish = { final?: Snapshot; status: 'idle' | 'error' | 'permission' | 'timeout'; lastMessage: string | null }
 type Agent = {
-  timeline: { subscribe(handler: (event: { event: StreamEvent }) => void): { ready: Promise<unknown> } }
+  timeline: {
+    refetch(options: object): Promise<{
+      agent: Snapshot & { id: string; provider: string; model: string }
+      hasNewer: boolean; error?: unknown; gap?: unknown; staleCursor?: boolean
+      entries: { item: { type: string; clientMessageId?: string; text?: string }; collapsed?: unknown[] }[]
+    }>
+    subscribe(handler: (event: { event: StreamEvent }) => void): { ready: Promise<unknown> } }
   refresh(): Promise<unknown>
   current(): Snapshot | null
   send(text: string, options: { messageId: string }): Promise<void>
@@ -190,7 +196,7 @@ async function retire(handle: Handle) {
 
 export async function runPaseo(
   id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
-  session?: Session, stream = false,
+  session?: Session, stream = false, checkpoint?: RunInput['checkpoint'],
 ): Promise<ChatResult & { session?: 'new' | 'continued' }> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
@@ -265,6 +271,7 @@ export async function runPaseo(
       }
     }).ready)
     signal.throwIfAborted()
+    checkpoint?.({ agentId, workspaceId })
     sent = true
     progress?.('Waiting for ' + model + ' through Paseo…')
     await step(agent.send(continuing ? session!.request : prompt, { messageId: id }))
@@ -351,5 +358,48 @@ async function cleanup(client: Client, workspaceId: string, agentId: string, cre
     })(), CLEANUP_MS)
   } catch {
     return false
+  }
+}
+
+// Rejoin only the exact live turn. An idle timeline alone cannot prove successful completion.
+export async function recoverPaseo(id: string, provider: 'codex' | 'claude', model: string,
+  { agentId, workspaceId }: PaseoCheckpoint, signal: AbortSignal) {
+  const client = await open()
+  const agent = client.agents.ref(agentId)
+  const turn = Promise.withResolvers<Usage | undefined>()
+  void turn.promise.catch(() => {})
+  const abort = () => turn.reject(signal.reason)
+  signal.addEventListener('abort', abort)
+  let matched = false
+  const inspect = async () => {
+    const page = await within(agent.timeline.refetch({ direction:'tail', limit:1, wholeTurns:true }), CONNECT_MS)
+    const a = page.agent
+    const [first, ...rest] = page.entries
+    if (page.gap || page.error || page.hasNewer || page.staleCursor || a.id !== agentId ||
+        a.workspaceId !== workspaceId || a.provider !== provider || a.model !== model || a.archivedAt ||
+        first?.item.type !== 'user_message' || first.item.clientMessageId !== id ||
+        page.entries.some(e => e.collapsed?.length) || rest.some(e => !['notification','assistant_message','reasoning'].includes(e.item.type))) {
+      throw new Error('Unverified turn')
+    }
+    return { status:a.status, text:rest.findLast(e => e.item.type === 'assistant_message')?.item.text }
+  }
+  try {
+    await within(agent.timeline.subscribe(({event}) => observe(event, turn)).ready, CONNECT_MS)
+    const start = await inspect()
+    if (start.status !== 'running') return
+    matched = true
+    signal.throwIfAborted()
+    const usage = await within(turn.promise, CHAT_MS)
+    const finish = await within(agent.waitForFinish(CLEANUP_MS), CLEANUP_MS)
+    const end = await inspect()
+    if (finish.status === 'idle' && end.status === 'idle' && end.text?.trim() && end.text === finish.lastMessage) {
+      return { text:end.text, ...reported(provider, usage) }
+    }
+  } finally {
+    signal.removeEventListener('abort', abort)
+    if (matched && await inspect().then(p => p.status === 'idle' || signal.aborted, () => false)) {
+      await within(agent.archive(), CLEANUP_MS).catch(() => {})
+    }
+    await close(client)
   }
 }
