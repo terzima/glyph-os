@@ -41,7 +41,7 @@ export type TurnResult = { recovered?: boolean; delegations?: Delegation[]; sess
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = {
   read: { label: 'Read documents', detail: 'Read selected notes, transcripts or data files.' },
-  cut: { label: 'Make a draft', detail: 'Trim and join selected clips with optional timed titles, burned-in captions and one attached MP3, M4A or WAV backing track in a new MP4 using local FFmpeg. Original footage stays unchanged. References guide the edit only.' },
+  cut: { label: 'Make a draft', detail: 'Trim and join selected clips with optional timed titles, burned-in captions, optional Remotion yellow word highlighting on a dark background when installed, and one attached MP3, M4A or WAV backing track in a new MP4 using local FFmpeg. Original footage stays unchanged. References guide the edit only.' },
   analyze: { label: 'Analyze footage', detail: 'Review clip timing and available speech transcripts without rendering a video.' },
 } as const
 

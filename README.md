@@ -39,6 +39,12 @@ In a project, approve the saved version in the document editor or the playing cu
 
 For a second opinion, choose **Consult** in an agent chat using Claude or Codex on either engine. Check the named specialist and model before sending. Both calls stay on the chosen engine. A saved Direct consultation preference takes priority in Direct chats. Otherwise the specialist uses their last Claude or Codex DM model on that engine when available, then the current model. In Paseo, **Choose a different specialist model** overrides that choice for a single consultation. The specialist gets their profile and your question. Select **Share** beside individual active workspace or project instructions to include them. Agent-only instructions and facts stay with the lead. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
 
+### Highlight spoken words
+
+On the host Mac, install Google Chrome and local Whisper alongside FFmpeg. Review the [Remotion license](https://www.remotion.dev/license) before installing this optional renderer. Run `npm run remotion:setup` from the checkout to install or refresh it under `~/.local/share/glyph-os/remotion`. Plain drafts work without it.
+
+With **Make a draft** enabled, select the speaking clip or use saved project media. Ask for yellow word highlights on a dark background and specify any opening title. The host times speech locally, renders transparent caption states with Remotion and saves the style in the edit list. Review the wording before publishing. A matching sibling SRT can correct individual words. Ambiguous rewrites require review. Each source must fit within 15 minutes and the draft within 10 minutes and 2,400 words.
+
 ### Work from ordinary chat
 
 Use **Settings → Permissions** to open an agent’s tools. The same controls are under the agent avatar. Settings also groups device preferences, agents, provider connections, storage and usage. A granted tool is available to the model, including on a paired device. Grant access only to trusted agents and material.

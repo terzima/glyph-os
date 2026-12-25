@@ -7,7 +7,7 @@ import { knowledge } from './knowledge.ts'
 import type { Library } from './library.ts'
 import { callMcpTool, mcpTools } from './mcp.ts'
 import type { RunInput } from './provider.ts'
-import { runTool, tools as fileTools } from './tools.ts'
+import { highlightsReady, runTool, tools as fileTools } from './tools.ts'
 import { SpeechError } from './transcribe.ts'
 
 type Access = NonNullable<RunInput['automatic']>
@@ -48,7 +48,7 @@ function projectMedia(assets: ProjectAssets, grants: string[]) {
     { id: 'analyze' as const, offered: fits('analyze', [...files, ...references]),
       label: 'Get timing, format and available speech for saved project videos. No pictures. No render.', example: { sources: [1], references: [1] } },
     { id: 'cut' as const, offered: fits('analyze', files),
-      label: 'Make one new draft from saved source videos and up to one audio source. References are inspiration only. Ends this message.', example: { sources: [1, 2], references: [1] } },
+      label: 'Make one new draft from saved source videos and up to one audio source. ' + (highlightsReady() ? 'Supports hooks and Remotion yellow word highlights on dark captions. ' : '') + 'References are inspiration only. Ends this message.', example: { sources: [1, 2], references: [1] } },
   ].filter(({ id, offered }) => offered && grants.includes(id))
   const list = (items: ProjectAssets['files']) => items.map(({ name }, index) => ({ number: index + 1, name }))
   return {

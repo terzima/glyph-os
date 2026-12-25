@@ -44,9 +44,25 @@ try:
 except (av.error.FFmpegError, ValueError):
     sys.exit(3)
 
+# faster-whisper splits these languages by character, without spaces.
+UNSPACED = {'zh', 'ja', 'th', 'lo', 'my', 'yue'}
+
+
+def timed(words, language):
+    parts = []
+    for word in words or []:
+        # Pieces such as the "-five" in "twenty-five" belong to the word before them.
+        if parts and language not in UNSPACED and not word.word.startswith(' '):
+            parts[-1][1] = word.end
+            parts[-1][2] += word.word
+        else:
+            parts.append([word.start, word.end, word.word])
+    return [[round(float(start), 3), round(float(end), 3), text] for start, end, text in parts]
+
+
 segments = []
 if audio is not None:
     model = WhisperModel(sys.argv[1], device='cpu', compute_type='int8', cpu_threads=4, local_files_only=True)
-    found, _ = model.transcribe(audio, beam_size=3, vad_filter=True, word_timestamps=True, condition_on_previous_text=False)
-    segments = [[round(s.start, 3), round(s.end, 3), s.text] for s in found]
+    found, info = model.transcribe(audio, beam_size=3, vad_filter=True, word_timestamps=True, condition_on_previous_text=False)
+    segments = [[round(s.start, 3), round(s.end, 3), s.text, timed(s.words, info.language)] for s in found]
 json.dump({'segments': segments, 'truncated': truncated}, sys.stdout)

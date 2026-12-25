@@ -7,7 +7,7 @@
 - Synthetic journeys cover portable profiles, scoped memory, native upload handling, playback, exact approvals, fresh context after finishing and a specialist handoff. The Mac package smoke check exercises background attachment and reattachment. See the [coverage register](testing.md).
 - Memory can now ingest reviewed excerpts from Library/Knowledge or an optional project-bound Basic Memory grant. Search Knowledge is opt-in per agent. Validate note quality with a disposable folder before enabling it on business notes. Paseo model discovery and specialist model overrides are available. Verify personal account availability separately.
 - Next, sign the native clients and verify real device pairing, Tailscale routing, wake recovery, microphone permissions, iCloud transfers, tablet layout and timestamp seeking. Check Mac login, file access, sign-in and recovery under the login agent with a disposable workspace first.
-- Run a real Lola edit with owner-selected footage. Evaluate first-cut quality, speech timing, frame coverage, revision fidelity and spend. Interrupted calls and unlinked work can leave gaps in usage totals.
+- Run a real Lola edit with owner-selected footage. Check the opening title and yellow highlight against speech, especially mixed-language phrases. Evaluate first-cut quality, speech timing, frame coverage, revision fidelity and spend. Interrupted calls and unlinked work can leave gaps in usage totals.
 
 ## Next acceptance run
 

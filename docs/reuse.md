@@ -6,6 +6,8 @@ Native clients use pinned MIT Expo modules for Files (document-picker), Photos (
 
 The Mac draft tool uses installed FFmpeg, FFprobe and optional faster-whisper through local processes. None are redistributed. The host bundles MIT-licensed @napi-rs/canvas to draw text into transparent images because the installed FFmpeg lacks text filters. The build checks the native module in isolation.
 
+The optional caption renderer uses [Remotion](https://www.remotion.dev/license) 4.0.540 in a separate local install with host Chrome. Only the bundled composition executes. The agent supplies an edit list, never JSX or commands. Remotion draws one transparent PNG per caption or title change. FFmpeg composites them using the same cut timeline as plain drafts. The local speech cache under `~/.local/share/glyph-os/speech/words` retains up to 200 source revisions with text and timings. Deleting the cache causes recognition to run again.
+
 No upstream application code has been adopted or vendored in the product repository. Entries are research leads. Verify the shipped version, transitive dependencies, assets and license terms before bringing any code into the repository.
 
 | Behavior | First candidate | Decision test |

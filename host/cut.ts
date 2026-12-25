@@ -5,6 +5,7 @@ import { accessSync, constants } from 'node:fs'
 import { lstat, mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 
+import { wordOverlays } from './captions.ts'
 import { FileError, publish } from './files.ts'
 
 const MAX = { clips: 100, seconds: 600, name: 200, report: 64 * 1024 }
@@ -24,7 +25,7 @@ export const trackTypes: Record<string, string> = { '.mp3': 'mp3', '.wav': 'wav'
 
 type Clip = { file: string; start: number; end: number }
 type Cue = { kind: 'caption' | 'title'; start: number; end: number; text: string }
-type Plan = { aspect: keyof typeof sizes; clips: Clip[]; overlays: Cue[]; music?: { file: string; volume: number } }
+type Plan = { captionStyle?: 'yellow-word'; aspect: keyof typeof sizes; clips: Clip[]; overlays: Cue[]; music?: { file: string; volume: number } }
 /** Numbered as a source or as a reference, never both. */
 export type Frame = { source?: number; reference?: number; at: number; image: Buffer }
 type Tools = { ffmpeg: string; ffprobe: string }
@@ -96,7 +97,7 @@ export async function sampleFrames(folder: string, sources: string[], signal: Ab
   }
 }
 
-async function render(tools: Tools, folder: string, work: string, { aspect, clips, overlays, music }: Plan, signal: AbortSignal) {
+async function render(tools: Tools, folder: string, work: string, { aspect, clips, overlays, music, captionStyle }: Plan, signal: AbortSignal) {
   const [width, height] = sizes[aspect]
   const media = new Map<string, Media>()
   // Check every clip before the first slow encode.
@@ -113,6 +114,8 @@ async function render(tools: Tools, folder: string, work: string, { aspect, clip
     ready.push({ ...clip, end, label, info, frames: Math.round((end - clip.start) * FPS) })
   }
 
+  const text = captionStyle ? await wordOverlays(folder, work, ready, overlays, width, height, FPS, signal)
+    : overlays.length ? await overlayList(work, overlays, width, height, signal) : undefined
   for (const [index, clip] of ready.entries()) {
     const part = join(work, `${index}.mov`)
     const args = clipArgs(clip.file, clip.start, clip.frames, clip.info, width, height, part)
@@ -131,7 +134,6 @@ async function render(tools: Tools, folder: string, work: string, { aspect, clip
   const draft = join(work, 'draft.mp4')
   const failed = 'The finished draft did not pass its checks'
   await writeFile(list, ready.map((_, index) => `file ${index}.mov\n`).join(''))
-  const text = overlays.length ? await overlayList(work, overlays, width, height, signal) : undefined
   const bed = music ? await source(join(folder, music.file), 'Music') : undefined
   try {
     // Parts keep PCM audio, so AAC is encoded once and leaves no gap at the joins.
@@ -165,7 +167,7 @@ async function render(tools: Tools, folder: string, work: string, { aspect, clip
   let at = 0
   const edits = join(work, 'edits.json')
   await writeFile(edits, `${JSON.stringify({
-    version: 1, output: name, aspect, width, height, fps: FPS, duration,
+    version: 1, output: name, aspect, captionStyle, width, height, fps: FPS, duration,
     ...(overlays.length ? { overlays } : {}),
     music,
     clips: ready.map(({ file, start, end, frames }) => {
@@ -251,7 +253,7 @@ function fit({ space, transfer, tall }: Video, width: number, height: number, ou
 }
 
 function checked(value: unknown, sources: string[], track?: string): Plan {
-  const plan = fields(value, ['aspect', 'clips', 'overlays', 'musicVolume'], 'The plan')
+  const plan = fields(value, ['aspect', 'clips', 'overlays', 'musicVolume', 'captionStyle'], 'The plan')
   const aspect = plan.aspect as Plan['aspect']
   if (typeof aspect !== 'string' || !Object.hasOwn(sizes, aspect)) throw new FileError(400, 'The aspect must be vertical, landscape or square')
   if (!Array.isArray(plan.clips) || !plan.clips.length || plan.clips.length > MAX.clips) {
@@ -287,13 +289,16 @@ function checked(value: unknown, sources: string[], track?: string): Plan {
     }
     overlays.push({ kind, text, start, end })
   }
+  const captionStyle = plan.captionStyle
+  if (captionStyle !== undefined && captionStyle !== 'yellow-word') throw new FileError(400,'Unknown caption style.')
+  if (captionStyle && overlays.some(c=>c.kind==='caption')) throw new FileError(400,'Use highlighted speech or plain captions, not both.')
   const volume = plan.musicVolume
-  if (volume === undefined || volume === 0) return { aspect, clips, overlays }
+  if (volume === undefined || volume === 0) return { aspect, clips, overlays, captionStyle }
   if (!track || typeof volume !== 'number' || !Number.isFinite(volume) || volume < 0 || volume > 1) {
     throw new FileError(400, 'Attach one music file and use a volume from 0 to 1')
   }
   checkName(track, 'Music', trackTypes)
-  return { aspect, clips, overlays, music: { file: track, volume } }
+  return { aspect, clips, overlays, captionStyle, music: { file: track, volume } }
 }
 
 function checkName(file: unknown, label: string, types = videoTypes) {

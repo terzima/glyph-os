@@ -2,6 +2,7 @@ import { extname } from 'node:path'
 import { libraryTools } from '../contracts/index.ts'
 import type { LibraryInfo, ToolRequest, TurnResult } from '../contracts/index.ts'
 import type { ChatResult } from './cli.ts'
+import { captionsAvailable } from './captions.ts'
 import { renderCut, sampleFrames, trackTypes, type Frame } from './cut.ts'
 import { FileError, type ProjectFiles } from './files.ts'
 import type { Library } from './library.ts'
@@ -75,7 +76,7 @@ const draft: Tool = {
       const clips = edit.clips.map((c: {file:string; start:number; end:number; at:number}) => ({
         source: names.indexOf(c.file) + 1, start: c.start, end: c.end, at: c.at,
       }))
-      prior = 'Revise the following cut. Notes use minutes:seconds.hundredths on the output timeline. Each at value is an output start in seconds. Keep unaffected choices. Return the full revised plan without at.\n' + JSON.stringify({ aspect: edit.aspect, clips, overlays: edit.overlays, musicVolume: edit.music?.volume })
+      prior = 'Revise the following cut. Notes use minutes:seconds.hundredths on the output timeline. Each at value is an output start in seconds. Keep unaffected choices. Return the full revised plan without at.\n' + JSON.stringify({ aspect: edit.aspect, clips, overlays: edit.overlays, captionStyle: edit.captionStyle, musicVolume: edit.music?.volume })
     }
     return [
       prior || (context.automatic
@@ -86,6 +87,9 @@ const draft: Tool = {
         'References are inspiration for pacing, structure and tone. They are not sources: never select, number or quote them in the edit list.'] : []),
       (visuals ? 'Use the sampled frames with timing and any transcript.' : 'You have timing and any transcribed speech only.') + ' Respect source order unless directed. Keep complete takes and natural pauses. Preserve greetings and approved choices. Avoid repeated takes and clipped syllables.',
       'For requested titles or burned-in captions, add optional top-level "overlays":[{"kind":"title","text":"Opening","start":0,"end":1}]. Use kind title (top) or caption (bottom), seconds on the finished timeline, 0.1 s minimum, no overlaps of the same kind. Max 300 entries, 90 characters each. Use short phrases and match speech to transcript or supplied wording. Never invent a transcript.',
+      highlightsReady()
+        ? 'For requested word highlighting, karaoke or dark-backed speech captions, use top-level "captionStyle":"yellow-word". Local Remotion automatically highlights each spoken word yellow on a stable dark plate from Whisper timings. Include only title overlays for the hook. Never duplicate captions, supply guessed corrections, or send word timings. Keep captionStyle when revising unless asked to change it.'
+        : 'Word highlighting is unavailable until Remotion, Google Chrome and local Whisper are installed on the host. Do not quietly substitute plain captions.',
       context.track ? 'One owner-supplied music track is attached. To mix it from the start, add top-level musicVolume from 0 to 1 (0.15 under speech). Omit for no music. It stops at its end or the end of the draft.' : 'No music attached. To add music ask for an MP3, WAV or M4A with the clips.',
       (context.automatic ? 'To render only, begin with GLYPH_CUT on its own line followed by JSON. Otherwise use plain text without that marker. Edit format: ' : 'Return only JSON like ') + '{"aspect":"vertical","clips":[{"source":1,"start":0,"end":2.5}]}. Use vertical, square or landscape. Times in seconds within each source, at least 0.1 s each. Max 100 clips, 600 seconds total. No extra keys.' + (context.automatic ? '' : ' If impossible return {"error":true}.'),
     ].join('\n')
@@ -95,17 +99,20 @@ const draft: Tool = {
     try { plan = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '')) }
     catch { throw new FileError(422, 'The model returned no usable edit list. Try specifying the clip order and times.') }
     if (plan?.error) throw new FileError(422, 'The edit needs clearer directions. Specify the clip numbers and times.')
-    progress('Rendering a new draft…')
+    progress(plan?.captionStyle ? 'Timing speech and rendering highlighted captions with Remotion…' : 'Rendering a new draft…')
     const { name, duration } = await renderCut(folder, names, plan, signal, track)
-    return { name, text: 'Saved ' + name + ' (' + duration.toFixed(1) + ' s) and its edit list in the library. Review the picture and timing before using it.' }
+    return { name, text: (plan.captionStyle ? 'Rendered yellow word highlights on a dark background using Remotion and local speech recognition. Check the transcription, especially mixed-language phrases. ' : '') + 'Saved ' + name + ' (' + duration.toFixed(1) + ' s) and its edit list in the library. Review the picture and timing before using it.' }
   },
 }
 
 const registry = [draft, documents, analyze]
+export const highlightsReady = () => captionsAvailable() && speechAvailable()
 export function tools() {
   return registry.map(({ prepare, finish, ...info }) => info.id === draft.id && !speechAvailable()
     ? { ...info, description: 'Speech currently unavailable. Specify clip order and times. Timing, format and any available transcript go to your model, for clips and references alike. Only if enabled, up to 24 still frames across both go to OpenAI. Original video and audio stay local. References guide the edit and never appear in it.' }
-    : info)
+    : info.id === draft.id && captionsAvailable()
+      ? { ...info, description: info.description + ' Remotion word highlighting is available.' }
+      : info)
 }
 
 export async function runTool(library: Library, request: ToolRequest, signal: AbortSignal,
