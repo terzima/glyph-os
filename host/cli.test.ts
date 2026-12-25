@@ -239,6 +239,30 @@ test('rejects failed, incomplete and tool-using turns', async t => {
   }
 })
 
+test('live web search is opt-in, Codex only, and allows no other tool', async t => {
+  const searched = (type: string) => `${lines({ type: 'item.completed', item: { type, query: 'fixture' } })}\n${codexReply}`
+  await t.test('opted in', async t => {
+    const cli = fake(t, 'codex', signedIn.codex, { stdout: searched('web_search') })
+    await assert.rejects(runChat('codex', 'Hi', signal, 'gpt-test'), /used a tool.*web_search/)
+    const closed = cli.calls().at(-1)
+    assert.deepEqual(await runChat('codex', 'Hi', signal, 'gpt-test', [], true),
+      { text: 'Hello', inputTokens: 20, cachedInputTokens: 5, cacheWriteTokens: 4, outputTokens: 3 })
+    const open = cli.calls().at(-1)
+    const mode = closed.args.indexOf('--web-search') + 1
+    assert.equal(closed.args[mode], 'disabled')
+    assert.deepEqual(open.args, closed.args.with(mode, 'live'))
+  })
+  await t.test('other tools stay denied', async t => {
+    fake(t, 'codex', signedIn.codex, { stdout: searched('command_execution') })
+    await assert.rejects(runChat('codex', 'Hi', signal, undefined, [], true), /used a tool.*command_execution/)
+  })
+  await t.test('claude', async t => {
+    const cli = fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify(claudeReply) })
+    await assert.rejects(runChat('claude', 'Hi', signal, undefined, [], true), /Only Codex/)
+    assert.deepEqual(cli.calls(), [])
+  })
+})
+
 test('cancellation stops a CLI that ignores SIGTERM, with its helpers', { timeout: 20_000 }, async t => {
   const cli = fake(t, 'codex', signedIn.codex, { hang: true })
   const controller = new AbortController()

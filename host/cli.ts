@@ -182,8 +182,9 @@ export async function checkAccount(provider: CliProvider): Promise<AccountState>
   return account(provider, executable(provider))
 }
 
-export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string, images: Buffer[] = []): Promise<ChatResult> {
+export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string, images: Buffer[] = [], webSearch = false): Promise<ChatResult> {
   if (images.length && provider !== 'codex') throw new Error('Only Codex accepts images')
+  if (webSearch && provider !== 'codex') throw new Error('Only Codex can search the web')
   if (modelId !== undefined && !validModelId(modelId)) throw new Error('Invalid model identifier')
   signal.throwIfAborted()
   const file = executable(provider)
@@ -191,7 +192,8 @@ export async function runChat(provider: CliProvider, prompt: string, signal: Abo
   if (!file || state !== 'connected') {
     throw new Error(`${provider} subscription is not available: ${state}`)
   }
-  const args = modelId ? [...chatArgs[provider], '--model', modelId] : chatArgs[provider]
+  const base = webSearch ? chatArgs.codex.map((arg, index) => chatArgs.codex[index - 1] === '--web-search' ? 'live' : arg) : chatArgs[provider]
+  const args = modelId ? [...base, '--model', modelId] : base
   if (provider === 'google') {
     const input = JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n'
     const { code, stdout } = await run(file, args, CHAT_MS, signal, input)
@@ -214,15 +216,16 @@ export async function runChat(provider: CliProvider, prompt: string, signal: Abo
   const attached = images.map((_, index) => `--image=${imageName(index)}`)
   const { code, stdout } = await run(file, attached.length ? [args[0], ...attached, ...args.slice(1)] : args,
     CHAT_MS, signal, prompt, provider === 'claude' && modelId ? claudePinned : {}, images)
-  return provider === 'codex' ? codexResult(code, stdout) : claudeResult(code, stdout)
+  return provider === 'codex' ? codexResult(code, stdout, webSearch) : claudeResult(code, stdout)
 }
 
-function codexResult(code: number | null, stdout: string): ChatResult {
+function codexResult(code: number | null, stdout: string, webSearch: boolean): ChatResult {
   const events = stdout.split('\n').filter(line => line.trim()).map(parse)
   const failed = events.find(event => event?.type === 'turn.failed')
   if (failed) throw failure('Codex', failed.error?.message)
   const items = events.filter(event => event?.item).map(event => event.item)
-  const tool = items.find(item => !['agent_message', 'reasoning', 'todo_list', 'error'].includes(item.type))
+  const allowed = ['agent_message', 'reasoning', 'todo_list', 'error', ...(webSearch ? ['web_search'] : [])]
+  const tool = items.find(item => !allowed.includes(item.type))
   if (tool) throw new Error(`Codex used a tool in a chat-only turn: ${tool.type}`)
   const text = items.findLast(item => item.type === 'agent_message')?.text
   const done = events.findLast(event => event?.type === 'turn.completed')

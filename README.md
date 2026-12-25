@@ -76,7 +76,11 @@ Open the agent’s avatar → **Tools**. New and imported agents start with Libr
 
 Set default and consultation models in the agent profile. The default applies before the first message. A specialist can receive a separate question while the lead keeps the original request. In **Make a draft**, search by filename and select inspiration separately. Reference clips can inform the model but never become source footage.
 
-In an agent chat, open **Tools → Make a draft**, choose footage and optional references, and press **Use in next message**. Describe the edit and send to a live model. Glyph runs the local media tools on selected inputs for that turn. To discuss clips before rendering, enable **Analyze footage** under **Tools → Manage agent tools**. Analysis sends timing, format and available transcripts only. It cannot judge the visuals. Specialist consultations have no Library access.
+Press **+** in chat, attach documents or footage and ask in your own words. An agent with editing permission can answer a question or request a new cut in the same model turn. Use **Keep in this chat** to reuse the selection on this device until removed, reloaded or the model, project version or permissions change. Each turn resends document text or video timing and available transcripts, which counts toward context. Automatic attachments exclude images. Use **Remove** to detach now. Unpinning keeps the selection for one more turn.
+
+Under **Tools → Manage agent tools**, optionally enable **Web search · direct Codex** for that agent. Ordinary direct Codex chat can send queries to the internet. File turns and specialist consultations keep search disabled. No tool permission transfers with an imported profile.
+
+For explicit editing or sharing optional frames, open **Tools → Make a draft**, choose footage and optional references, and press **Use in next message**. Describe the edit and send to a live model. Glyph runs the local media tools on selected inputs for that turn. To discuss clips before rendering, enable **Analyze footage** under **Tools → Manage agent tools**. Analysis sends timing, format and available transcripts only. It cannot judge the visuals. Specialist consultations have no Library access.
 
 ### Share a tool
 

@@ -122,10 +122,11 @@ type ComposerProps = {
   onSend(): void
   onStop?: () => void
   onPickModel(): void
+  onAttach(): void
   onFocus(): void
 }
 
-export function Composer({ speech, onDictated, text, model, placeholder, busy, status, enterSends, autoFocus, onChange, onSend, onStop, onPickModel, onFocus }: ComposerProps) {
+export function Composer({ speech, onDictated, text, model, placeholder, busy, status, enterSends, autoFocus, onChange, onSend, onStop, onPickModel, onAttach, onFocus }: ComposerProps) {
   const colors = useColors()
   const [focused, setFocused] = useState(false)
   const dictation = useDictation(speech, onDictated)
@@ -154,6 +155,7 @@ export function Composer({ speech, onDictated, text, model, placeholder, busy, s
             <Txt numberOfLines={1} size={13} tone="muted">{modelLabel(model)} ▾</Txt>
           </Button>
           <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
+          <Button label="Attach files" icon="plus" iconOnly testID="attach-files" onPress={onAttach} />
           {dictation.button}
           {onStop
             ? <Button label="Stop reply" icon="stop" iconOnly kind="soft" testID="stop-reply" onPress={onStop} />

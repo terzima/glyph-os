@@ -97,7 +97,11 @@ try {
 
   const last = run('--agent', ['ignore', 'ignore', 'inherit'])
   const lastExited = once(last, 'exit')
+  // Otherwise the standalone supervisor can win the lock before the agent starts.
+  while (!existsSync(ready) && last.exitCode === null && last.signalCode === null) await setTimeout(20)
+  assert(existsSync(ready), 'the final background host did not start')
   const final = await attach()
+  assert(final.line === readFileSync(ready, 'utf8').trim(), 'the supervisor did not attach to the final host')
   assert.equal(await status(final.line), 200)
   last.kill('SIGTERM')
   assert.deepEqual(await lastExited, [0, null], 'launchd would restart a host it stopped')

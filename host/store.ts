@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { canConsult, contextMemory, libraryTools, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
+import { canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
 import type { Approval, Memory, MemoryImport, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
@@ -28,7 +28,7 @@ export class Store {
   now: () => number
 
   profiles?: Profiles
-  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist'>>()
+  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist' | 'grants' | 'webSearch'>>()
 
   constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles) {
     this.profiles = profiles
@@ -384,6 +384,8 @@ export class Store {
       case 'send': {
         const thread = this.thread(command.threadId)
         if (this.workState(thread.id).archived) throw new CommandError(409, 'This project is archived. Reopen it before sending.')
+        let webSearch = false
+        let grants: string[] = []
         let specialist: RunInput['specialist']
         let prompt
         let memory: Memory[] = []
@@ -401,7 +403,9 @@ export class Store {
               prompt: livePrompt(consult.model, consult.brief ?? command.text, peer, undefined, [], 'fresh') }
           }
           const selected = command.action
-          if (selected && thread.agentId && !agent?.tools?.includes(selected.tool)) {
+          webSearch = !selected && !consult && canSearch(agent, command.model)
+          grants = thread.agentId ? agent?.tools ?? [] : Object.keys(libraryTools)
+          if (selected && (selected.tool === 'auto' ? !grants.some(id => Object.hasOwn(libraryTools, id)) : !grants.includes(selected.tool))) {
             throw new CommandError(403, 'This Library tool is off for this agent. Check Tools in the agent settings.')
           }
           if (selected?.baseline && !state.messages.some(message => {
@@ -414,7 +418,7 @@ export class Store {
           memory = contextMemory(state.memories, thread, command.fact)
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
-          prompt = livePrompt(command.model, command.text, agent, state.threads.find(t => t.id === thread.id), state.messages, command.history, memory, state.approvals)
+          prompt = livePrompt(command.model, command.text, agent, state.threads.find(t => t.id === thread.id), state.messages, command.history, memory, state.approvals, webSearch)
           if (prompt !== command.confirmedPrompt) throw new CommandError(409, 'Review the latest context before sending. If this keeps happening, check that the app and host are on the same release.')
           if (this.runs('queued','attached','reconcile','launching').some(r => r.threadId === thread.id)) {
             throw new CommandError(409, 'Wait for the current response or stop it first.')
@@ -426,7 +430,7 @@ export class Store {
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
-        if (prompt) this.prompts.set(messageId, { prompt, action: command.action, specialist })
+        if (prompt) this.prompts.set(messageId, { prompt, action: command.action, specialist, webSearch, grants })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
@@ -673,13 +677,13 @@ function parse(input: unknown): Command {
       const action = fields.action as RunInput['action']
       if (action !== undefined && (!action || !providerFor(model()) ||
         (action.visuals !== undefined && (action.visuals !== true || action.tool !== 'cut' || viaPaseo(model()) || providerFor(model()) !== 'codex')) ||
-        typeof action.tool !== 'string' || typeof action.library !== 'string' ||
+        typeof action.tool !== 'string' || (action.tool === 'auto' ? !!action.baseline : !Object.hasOwn(libraryTools, action.tool)) || typeof action.library !== 'string' ||
         !Array.isArray(action.files) || !action.files.length || action.files.length > 16 ||
         action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
         throw new CommandError(400, 'Choose a live model and select files again.')
       }
       const refs = action?.references
-      if (refs !== undefined && (action?.tool !== 'cut' || !Array.isArray(refs) || refs.length > 16 ||
+      if (refs !== undefined && ((action?.tool !== 'cut' && action?.tool !== 'auto') || !Array.isArray(refs) || refs.length > 16 ||
           refs.some(f => !f || typeof f.name !== 'string' || !f.name || typeof f.revision !== 'string' || !f.revision) ||
           new Set([...action.files,...refs].map(f => f.name.normalize().toLowerCase())).size !== action.files.length + refs.length)) {
         throw new CommandError(400, 'Select reference videos separately from footage to edit.')
@@ -689,7 +693,7 @@ function parse(input: unknown): Command {
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
     case 'setTool':
       if (typeof fields.enabled !== 'boolean' || typeof fields.version !== 'number' || !Number.isSafeInteger(fields.version) ||
-          typeof fields.tool !== 'string' || !Object.hasOwn(libraryTools, fields.tool)) throw new CommandError(400, 'Invalid tool setting')
+          typeof fields.tool !== 'string' || !Object.hasOwn(agentTools, fields.tool)) throw new CommandError(400, 'Invalid tool setting')
       return { id: id('id'), type, agentId: id('agentId'), tool: fields.tool, enabled: fields.enabled, version: fields.version }
     case 'importAgent':
       if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')

@@ -31,13 +31,25 @@ async function setup(t: TestContext) {
   return {
     folder, asked, pick,
     action: { tool: 'cut', library: id, files: pick('Footage.mp4'), references: pick('Inspiration.mp4') } as ToolRequest,
-    run: (request: ToolRequest, text = plan(1), during = () => {}) => runTool(library, request, signal, () => {}, async (extra, frames) => {
+    run: (request: ToolRequest, text = plan(1), during = () => {}, grants?: string[]) => runTool(library, request, signal, () => {}, async (extra, frames) => {
       asked.push({ extra, frames })
       during()
       return { text }
-    }),
+    }, grants),
   }
 }
+
+test('automatic attachments cannot escalate analysis into an edit', { skip }, async t => {
+  const { action, asked, folder, run } = await setup(t)
+  const before = readdirSync(folder)
+  const request = { ...action, tool: 'auto', references: undefined }
+  const response = 'GLYPH_CUT\n' + plan(1)
+  await assert.rejects(run(request, response, undefined, ['read']), { status: 403 })
+  assert.equal(asked.length, 0)
+  const reply = await run(request, response, undefined, ['analyze'])
+  assert.equal(reply.artifact, undefined)
+  assert.deepEqual(readdirSync(folder), before)
+})
 
 test('analysis gives the model clip timing without frames or a render', { skip }, async t => {
   const { action, asked, folder, run } = await setup(t)

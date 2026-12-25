@@ -67,7 +67,7 @@ export class Runtime implements Provider {
     const ask = async (extra = '', frames: Frame[] = []) => {
       const prompt = [input.prompt!, extra, frames.length ? framePrompt(frames) : ''].filter(Boolean).join('\n\n')
       const model = modelId(input.model)
-      if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image))
+      if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
       return runPaseo(id, provider, model, prompt, turn.controller.signal)
     }
@@ -98,7 +98,7 @@ export class Runtime implements Provider {
       return {...answer, advice:evidence}
     }
     const reply: Promise<TurnResult & {text:string}> = input.specialist ? consult(input.specialist) : input.action
-      ? runTool(this.library, input.action, turn.controller.signal, progress, ask) : ask()
+      ? runTool(this.library, input.action, turn.controller.signal, progress, ask, input.grants) : ask()
     void reply.then(({ text, ...result }) => {
       if (!input.specialist && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }

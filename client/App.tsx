@@ -13,7 +13,7 @@ import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { contextMessages, canConsult, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
+import { canSearch, contextMessages, canConsult, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -140,6 +140,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const [facts, setFacts] = useState<Record<string, MemoryRef | undefined>>({})
   const [consults, setConsults] = useState<Record<string, Consultation | undefined>>({})
   const [actions, setActions] = useState<Record<string, ToolRequest | undefined>>({})
+  const [pinned, setPinned] = useState<Record<string, string | undefined>>({})
   const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
   const activeRef = useRef(layout.active)
   activeRef.current = layout.active
@@ -175,10 +176,20 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const attach = (value?: MemoryRef) => setFacts(now => ({...now,[key]:value && {id:value.id,version:value.version}}))
   const memories = state.snapshot!.memories
   const included = contextMemory(memories, thread, fact)
+  const scope = JSON.stringify([model, thread?.work?.version, agent?.toolVersion])
+  const keep = pinned[key] === scope
+  const action = pinned[key] && !keep ? undefined : actions[key]
+  const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
+  const webSearch = !action && !consult && canSearch(agent, model)
   const promptFor = (history: HistoryMode = 'provider') =>
-    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included, state.snapshot!.approvals)
-  const action = actions[key]
-  const select = (value?: ToolRequest) => setActions(now => ({ ...now, [key]: value }))
+    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included, state.snapshot!.approvals, webSearch)
+  const select = (value?: ToolRequest) => {
+    pin()
+    setActions(now => ({ ...now, [key]: value }))
+  }
+  useEffect(() => {
+    if (pinned[key] && !keep) select()
+  }, [key, scope])
   const sends = pendingSends(state, key)
   const creating = isNew ? state.outbox.filter(({ command }) => command.type === 'create') : []
   const sent = threadMessages.filter(({ role }) => role === 'user')
@@ -219,7 +230,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
     if (consult) choosePeer()
     if (fact) attach()
-    if (action) select()
+    if (action && !keep) select()
     try {
       if (thread) return await client.send(thread.id, model, confirmedPrompt, history, action, fact, consult)
       const receipt = await client.startChat(model, confirmedPrompt, action)
@@ -344,6 +355,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
           {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
           {agent && !thread?.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
+          {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
             agent && canConsult(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
           {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
@@ -353,6 +365,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {action?.tool === 'cut' && (action.visuals || (providerFor(model) === 'codex' && !viaPaseo(model))) ?
             <Button testID="share-frames" label={action.visuals ? 'Sharing frames · Turn off' : 'Share sample frames with Codex'}
               kind={action.visuals ? 'soft' : 'plain'} onPress={() => select({...action, visuals: action.visuals ? undefined : true})} /> : null}
+          {thread && action?.tool === 'auto' && <Button testID="keep-files" label={keep ? 'Attached each turn · Unpin' : 'Keep in this chat'}
+            kind={keep ? 'soft' : 'plain'} onPress={() => pin(keep ? undefined : scope)} />}
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
           {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
@@ -364,6 +378,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             <Button label="Reopen" testID="reopen-project" kind="primary" onPress={() => setSheet({kind:'finish'})} />
           </View>
         ) : <Composer
+          onAttach={() => setSheet({kind:'library'})}
           key={`composer-${key}`} speech={client} onDictated={words => {
             const draft = draftText(client.getState(), key)
             client.setDraft(key, draft + (draft && !/\s$/.test(draft) ? ' ' : '') + words)

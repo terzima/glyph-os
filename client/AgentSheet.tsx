@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
-import { libraryTools, modelLabel } from '../contracts'
+import { agentTools, modelLabel } from '../contracts'
 import type { Agent, AgentSkill, Command, Model } from '../contracts'
 import type { GlyphClient } from './connection'
 import { ModelSheet } from './sheets'
@@ -196,9 +196,9 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       </> : null}
 
       {section === 'tools' ? <View style={{ gap: 12 }}>
-        <Txt weight="600">Library tools on this Mac</Txt>
-        <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. You still choose files for each request. Provider software may have its own file access.</Txt>
-        {Object.entries(libraryTools).map(([id, { label }]) => {
+        <Txt weight="600">Agent permissions</Txt>
+        <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations. Provider software may have its own file access.</Txt>
+        {Object.entries(agentTools).map(([id, { label }]) => {
           const enabled = agent.tools?.includes(id)
           return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Txt style={{ flex: 1 }}>{label}</Txt>

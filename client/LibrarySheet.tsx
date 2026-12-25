@@ -25,6 +25,8 @@ type Tool = LibraryInfo['tools'][number]
 // Timeouts and dropped connections carry browser wording. Only plain errors are written for people.
 const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.name === 'Error' && failure.message ? failure.message : fallback
 const accepts = (tool: Tool, name: string) => tool.extensions.some((extension) => name.toLowerCase().endsWith(extension))
+/** Not a host tool. The model decides what to do with the files, within the tools this agent has. */
+const AUTO = 'auto'
 const FILTER_FROM = 6
 const plain = (name: string) => name.normalize().toLowerCase()
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -33,7 +35,7 @@ const namesOf = (files: { name: string }[]) => files.map(({ name }) => name).joi
 export function LibrarySheet({ allowed, client, narrow, onClose, selection, initialTool, onUse, onPlay }: Props) {
   const colors = useColors()
   const [info, setInfo] = useState<LibraryInfo>()
-  const [toolId, setToolId] = useState(initialTool ?? selection?.tool)
+  const [toolId, setToolId] = useState(initialTool ?? selection?.tool ?? AUTO)
   /** In the order chosen, which is the order the tool receives. */
   const [picked, setPicked] = useState(selection?.files ?? [])
   /** Inspiration for a draft. Kept apart from picked so a reference is never sent as footage. */
@@ -151,16 +153,39 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   }
 
   const tools = info?.tools.filter(t => (!allowed || allowed.includes(t.id)) && (!revising || t.id === selection.tool)) ?? []
-  const tool = tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
-  const drafting = tool?.id === 'cut'
+  const auto = toolId === AUTO && !revising
+  const tool = auto ? undefined : tools.find(({ id }) => id === toolId) ?? (tools.length === 1 ? tools[0] : undefined)
+  const cut = tools.find(({ id }) => id === 'cut')
+  const drafting = auto ? Boolean(cut && picked.length + examples.length && picked.every(({ name }) => accepts(cut, name))) : tool?.id === 'cut'
   const references = drafting ? examples : []
   const total = picked.length + references.length
-  const unsupported = tool ? [...picked, ...references].filter(({ name }) => !accepts(tool, name)) : []
-  const problem = !tool ? 'Choose a tool.'
+  const chosen = [...picked, ...references]
+  const unsupported = chosen.filter(({ name }) => auto ? !tools.some((each) => accepts(each, name)) : tool && !accepts(tool, name))
+  /** In automatic mode, the tools that could take everything chosen so far. */
+  const matching = auto ? tools.filter((each) => chosen.every(({ name }) => accepts(each, name)) && (!references.length || each === cut)) : []
+  const eligible = matching.filter(({ limit }) => total <= limit)
+  const most = (some: Tool[]) => Math.max(...some.map(({ limit }) => limit))
+  const autoProblem = !picked.length ? references.length ? 'Choose at least one clip, not only references.' : 'Choose at least one file.'
+    : unsupported.length ? `This agent’s tools can’t use ${namesOf(unsupported)}.`
+      : !matching.length ? 'Choose documents or videos, not both.'
+        : !eligible.length ? `Attach up to ${most(matching)} files${references.length ? ', counting references' : ''}.` : ''
+  const problem = auto ? autoProblem : !tool ? 'Choose a tool.'
     : revising && !same(picked, selection.files) ? 'This draft’s source footage changed, so it can’t be revised. Close Library and remove the revision to start again.'
     : !picked.length ? drafting ? 'Choose at least one clip to edit.' : 'Choose at least one file.'
       : unsupported.length ? `${tool.label} can’t use ${namesOf(unsupported)}.`
         : total > tool.limit ? `${tool.label} takes up to ${tool.limit} ${tool.limit === 1 ? 'file' : 'files'}${drafting ? ', counting references' : ''}.` : ''
+
+  const autoBlock = (name: string) => {
+    const able = tools.filter((each) => accepts(each, name))
+    const together = able.filter((each) => matching.includes(each) && (!drafting || adding === 'clip' || each === cut))
+    return !able.length ? 'Not supported by this agent’s tools'
+      : !together.length ? 'Can’t be combined with the selected files'
+        : total >= most(together) ? `Limit of ${most(together)} reached` : ''
+  }
+  const autoDisclosure = !total ? 'Choose documents or videos, attach them, then just ask.'
+    : eligible.some(({ id }) => id === 'read') ? 'The names and text of these documents go to your model so it can reply.'
+      : `Timing, format and any speech transcripts from these videos${references.length ? ' and references' : ''} go to your model. It can reply${cut && eligible.includes(cut) ? ' or render a new draft' : ''}. No video, audio or still frames are sent.`
+  const disclosure = !auto ? tool?.description : tools.length && (!problem || !total) ? autoDisclosure : ''
 
   const toggle = ({ name, revision }: ProjectFile) => {
     if (picked.some((pick) => pick.name === name)) setPicked(picked.filter((pick) => pick.name !== name))
@@ -174,7 +199,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
       + (references.length ? `\n${references.length} for reference only: ${namesOf(references)}` : '')
   // Sharing was agreed for one exact selection, so any change asks again.
   const unchanged = tool?.id === selection?.tool && info?.id === selection?.library && same(picked, selection?.files) && same(references, selection?.references ?? [])
-  const sharing = !drafting ? '' : !selection?.visuals ? 'Still frames: not shared. Direct Codex can turn this on beside your message.'
+  const sharing = !drafting || auto ? '' : !selection?.visuals ? 'Still frames: not shared. Direct Codex can turn this on beside your message.'
     : unchanged ? `Still frames: shared with Codex from ${references.length ? 'clips and references' : 'clips'}.`
       : 'Still frames: sharing turns off because the selection changed. Turn it on again beside your message.'
   const files = info?.files ?? []
@@ -187,18 +212,18 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   return (
     <Sheet title="Library" testID="library-sheet" narrow={narrow} tall onClose={close}
       footer={info?.available ? <View style={{ paddingHorizontal: 22, paddingVertical: 14, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
-        {tool ? <View testID="library-disclosure" style={{ gap: 2 }}>
+        {disclosure ? <View testID="library-disclosure" style={{ gap: 2 }}>
           <Txt size={12.5} weight="600" tone="muted">With your next message</Txt>
-          <Txt size={13}>{tool.description}</Txt>
+          <Txt size={13}>{disclosure}</Txt>
           {sharing ? <Txt size={13} testID="library-sharing">{sharing}</Txt> : null}
         </View> : null}
         <View style={[row, { justifyContent: 'flex-end' }]}>
           <Txt role="status" testID="library-selection" size={13} tone="muted" style={{ flex: 1 }}>{problem || summary}</Txt>
-          <Button kind="primary" label="Use in next message" testID="library-use" disabled={!ready || Boolean(problem)}
-            onPress={() => { if (tool) onUse({
-              tool: tool.id, library: info.id, files: picked,
+          <Button kind="primary" label={auto ? 'Attach' : 'Use in next message'} testID="library-use" disabled={!ready || Boolean(problem)}
+            onPress={() => { if (auto || tool) onUse({
+              tool: tool?.id ?? AUTO, library: info.id, files: picked,
               ...(references.length ? { references } : {}), ...(revising ? { baseline: revising } : {}),
-              ...(unchanged && selection?.visuals ? { visuals: true } : {}),
+              ...(!auto && unchanged && selection?.visuals ? { visuals: true } : {}),
             }) }} />
         </View>
       </View> : null}>
@@ -216,8 +241,8 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
 
       {info?.available ? <>
         {tools.length ? <View role="radiogroup" aria-label="Tool" testID="library-tools" style={row}>
-          {tools.map(({ id, label }) => {
-            const selected = id === tool?.id
+          {[...(revising ? [] : [{ id: AUTO, label: 'Automatic' }]), ...tools].map(({ id, label }) => {
+            const selected = auto ? id === AUTO : id === tool?.id
             return <Pressable key={id} role="radio" aria-checked={selected} aria-label={label} testID={`library-tool-${id}`} disabled={!ready} onPress={() => setToolId(id)}
               style={{ minHeight: 40, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: selected ? colors.accent : colors.line, backgroundColor: selected ? colors.soft : 'transparent' }}>
               <Txt weight="500">{label}</Txt>
@@ -261,7 +286,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
             const mark = order ? String(order) : reference ? `R${reference}` : ''
             const role = reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
             const blocked = mark ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
-              : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
+              : auto ? autoBlock(file.name) : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
                 : tool && tool.limit > 1 && total >= tool.limit ? `Limit of ${tool.limit} reached` : ''
             return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <Pressable role="checkbox" aria-checked={Boolean(mark)} aria-label={reference ? `${file.name}, reference ${reference}` : order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
