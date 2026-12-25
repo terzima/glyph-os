@@ -107,7 +107,7 @@ type Layout = { tabs: string[]; active: string | null; dm: string | null; /** Ag
 type OpenSheet =
   | { kind: 'mcp' }
   | { kind: 'finish' }
-  | { kind: 'consult'; brief?: string }
+  | { kind: 'consult'; brief?: string; shared?: MemoryRef[]; picking?: boolean; model?: Model }
   | { kind: 'memory' }
   | { kind: 'settings' }
   | { kind: 'model' }
@@ -188,6 +188,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const attach = (value?: MemoryRef) => setFacts(now => ({...now,[key]:value && {id:value.id,version:value.version}}))
   const memories = state.snapshot!.memories
   const included = contextMemory(memories, context, fact)
+  const shareable = included.filter(m => m.scope !== 'agent' && m.kind !== 'fact')
   const scope = JSON.stringify([model, thread?.work?.version, agent?.toolVersion])
   const keep = pinned[key] === scope
   const action = pinned[key] && !keep ? undefined : actions[key]
@@ -394,7 +395,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {agent && thread && !thread.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
           {automatic && provider && !action && !consult && <Txt size={12} tone="muted">Auto tools on</Txt>}
           {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
-          {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
+          {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.shared?.length ? ' · ' + consult.shared.length + ' shared' : '') + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
             agent && coordinates && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
           {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
           {fact && <Button label="Remove fact" testID="remove-fact" onPress={() => attach()} />}
@@ -440,9 +441,27 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <FinishSheet key={key} narrow={narrow} onClose={closeSheet} thread={thread} messages={threadMessages}
           busy={Boolean(running) || sends.length > 0} onSubmit={action => client.submit(action)} />
       )}
-      {sheet?.kind === 'consult' && model && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
+      {sheet?.kind === 'consult' && model && sheet.picking && <ModelSheet client={client} narrow={narrow} paseoOnly
+        model={sheet.model ?? model} title="Specialist model" onClose={() => setSheet({...sheet, picking:false})}
+        onPick={picked => setSheet({...sheet, picking:false, model:picked})} />}
+      {sheet?.kind === 'consult' && model && !sheet.picking && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
         <Txt>Two calls. The specialist gets their profile and the question below. Leave it blank to share your entire next message. {agent?.name} reviews their answer. No files or additional delegation.</Txt>
-        {paseo && <Txt tone="muted">Both calls use Paseo and its account and history settings. Choose a specialist below. Direct model preferences apply only in Direct chats.</Txt>}
+        {paseo && <>
+          <Txt tone="muted">Both calls use Paseo and its account and history settings.</Txt>
+          <Button kind="soft" label={sheet.model ? 'Specialist · ' + sheet.model : 'Choose a different specialist model'}
+            onPress={() => setSheet({...sheet, picking:true})} />
+        </>}
+        {shareable.length > 0 && <>
+          <Txt weight="600">Optional shared instructions</Txt>
+          {shareable.map(({id, version, text, scope}) => {
+            const active = sheet.shared?.some(ref => ref.id === id && ref.version === version)
+            return <View key={id}>
+              <Txt>{text}</Txt>
+              <Button testID={'consult-share-' + id} kind={active ? 'soft' : 'plain'} label={(active ? 'Remove' : 'Share') + ' · ' + scope}
+                onPress={() => setSheet({...sheet, shared: [...(sheet.shared ?? []).filter(ref => ref.id !== id), ...(active ? [] : [{id,version}])]})} />
+            </View>
+          })}
+        </>}
         <TextInput testID="consult-question" aria-label="Specialist question" multiline value={sheet.brief ?? ''}
           placeholder="Optional separate question" placeholderTextColor={colors.muted}
           onChangeText={brief => setSheet({...sheet,brief})}
@@ -450,10 +469,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         {(sheet.brief?.length ?? 0) > 16000 && <Txt role="alert">Keep the question under 16,001 characters.</Txt>}
         {agents.filter(a => a.id !== agent?.id && !a.profile?.error).map(a => {
           const dm = threads.find(t => t.kind === 'dm' && t.agentId === a.id)
-          const preferred = paseo ? undefined : a.profile?.consultModel
+          const preferred = paseo ? sheet.model : a.profile?.consultModel
           const selected = preferred ?? (dm && canCoordinate(dm.model) && viaPaseo(dm.model) === paseo ? dm.model : model)
           return <Button key={a.id} disabled={(sheet.brief?.length ?? 0) > 16000} testID={'consult-' + a.id} label={a.name + ' · ' + selected}
-            onPress={() => { choosePeer({brief:sheet.brief?.trim() || undefined, agentId:a.id, version:a.profile?.version ?? '', model:selected}); closeSheet() }} />
+            onPress={() => { choosePeer({shared:sheet.shared, brief:sheet.brief?.trim() || undefined, agentId:a.id, version:a.profile?.version ?? '', model:selected}); closeSheet() }} />
         })}
       </Sheet>}
       {sheet?.kind === 'memory' && thread ? <MemorySheet key={key} client={client} thread={thread} agents={agents}
@@ -513,7 +532,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             <Button label="Send live" kind="primary" testID="send-live" disabled={Boolean(reviewIssue)}
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history) }} />
           </View>}>
-          {consult && <Txt>{peer?.name} · {consult.model} receives their profile and {consult.brief ? 'only this question' : 'your new message'}. Their answer is added to this request.{consult.brief ? '\n' + consult.brief : ''}</Txt>}
+          {consult && <Txt>{peer?.name} · {consult.model} receives their profile and {consult.brief ? 'only this question' : 'your new message'}{consult.shared?.length ? ' and ' + consult.shared.length + ' shared instructions' : ''}. Their answer is added to this request.{consult.brief ? '\n' + consult.brief : ''}</Txt>}
           {action?.visuals && <Txt>Includes sampled frames from the selected clips{action.references?.length ? ' and references' : ''}.</Txt>}
           <Txt tone="muted">Chat context for the selected connection. {action ? 'The tool also sends the selected file context described in Library. ' : ''} Your account’s usage limits and any extra usage settings apply.</Txt>
           {sheet.model.toLowerCase().includes('fable') ? <Txt tone="accent">Fable may use additional paid credits. Check your plan before sending.</Txt> : null}

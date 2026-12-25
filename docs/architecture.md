@@ -63,13 +63,15 @@ Remote video links are separate from desktop links. Each read checks that the is
 
 ## Collaboration and approvals
 
-An owner can request one specialist consultation per live direct Claude or Codex chat turn. Both calls share cancellation. The host checks the selected profile version and constructs a separate prompt without the lead’s memory, history, project or tools. The owner can inspect the advice attached to the lead’s reply. Completed usage is combined once, with unknown components left unknown.
+An owner can request one specialist consultation per live Claude or Codex chat turn on Direct or Paseo. Both calls share cancellation. The host checks the selected profile version and constructs a separate prompt without the lead’s history, project brief or tools. A specialist can receive a subset of the lead’s current workspace and project decisions and preferences. Each selected ID and version must match the authorized set. The lead’s existing revision checks cover those references through launch. The owner can inspect the advice attached to the lead’s reply. Completed usage is combined once, with unknown components left unknown.
 
 Finishing writes a versioned outcome and a conversation boundary. The host checks the last message and project version and rejects context changes while work is active. A fresh start keeps the earlier transcript readable and limits prompt construction to later messages.
 
 Approvals are append-only by project and kind. Only current approved text and cut references go into new prompts. Cut revisions link to the earlier file and revision for usage totals. Sending sampled stills requires explicit selection each time and direct Codex. The host verifies the Library inputs before sampling and again before dispatch.
 
 ## Reviewed memory
+
+Owner searches read Markdown under the bound Library’s Knowledge folder, or call an explicitly granted Basic Memory project through the existing MCP client. Project-bound grants accept only query text and the server supplies the project and result limit. Search results are untrusted excerpts. A saved excerpt starts as a proposal with an editable source line. No external index controls instruction activation or revocation.
 
 The host appends revisions in SQLite, checks the expected version on writes and indexes current text with FTS5. Reply-derived entries retain a source message ID and start as proposals. Scope controls prompt inclusion. The owner can search all current entries from paired devices. Markdown export includes the full revision history on demand. A separate portable snapshot supports a previewed transactional restore. Missing source messages, missing scope targets and divergent revisions block affected entries. The FTS5 index is regenerated from SQLite.
 

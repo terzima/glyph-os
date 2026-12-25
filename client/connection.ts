@@ -357,8 +357,11 @@ export class GlyphClient {
     this.update({ drafts })
   }
 
-  paseoStatus() {
-    return this.request('/api/paseo') as Promise<{ ready: boolean; managed?: boolean }>
+  paseoStatus(listModels = false) {
+    return this.request(listModels ? '/api/paseo?models=1' : '/api/paseo') as Promise<{
+      ready: boolean; managed?: boolean
+      providers?: Record<'codex' | 'claude', { state: 'ready' | 'loading' | 'error' | 'unavailable' | 'disabled'; models: string[] }>
+    }>
   }
 
   async playback(id: string, name: string, revision: string) {
@@ -422,6 +425,12 @@ export class GlyphClient {
     return this.request('/api/login', { method: 'POST', body: JSON.stringify(provider) })
   }
 
+  knowledge(query: string) {
+    return this.request('/api/memory/knowledge?q=' + encodeURIComponent(query)) as Promise<{
+      folder: string; exists: boolean; truncated: boolean; notes: { path: string; text: string }[]
+    }>
+  }
+
   memoryHistory(id: string) {
     return this.request('/api/memory/history?id=' + encodeURIComponent(id)) as Promise<Memory[]>
   }
@@ -464,7 +473,7 @@ export class GlyphClient {
 
   mcpTools(threadId: string) {
     return this.request('/api/mcp/list', {method:'POST',body:JSON.stringify({threadId})}) as Promise<
-      {id:string;label:string;tool:string;example:Record<string,unknown>}[]>
+      {id:string;label:string;tool:string;project?:string;example:Record<string,unknown>}[]>
   }
 
   async callMcp(threadId: string, id: string, args: Record<string,unknown>, signal: AbortSignal) {

@@ -18,6 +18,7 @@ log({ pid: process.pid })
 const read = { annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }
 const text = text => ({ content: [{ type: 'text', text }] })
 const answers = {
+  bm_search: args => text(JSON.stringify(args)),
   day: ({ day }) => text('Events on ' + day),
   leak: () => text('https://example.test/?key=' + process.env.TOKEN),
   problem: () => ({ ...text('Unknown day for ' + process.env.TOKEN), isError: true }),
@@ -174,4 +175,15 @@ test('automatic lookups require both grants, honor revocation and sum usage', as
   assert.equal(answer.inputTokens, 14)
   assert.equal(answer.apiUsd, 0.02)
   assert.equal(lines().filter(entry => entry.call).length, 1)
+})
+
+test('Basic Memory grants pin one project for manual and automatic searches', async t => {
+  const { folder, grant, save, lines, call } = setup(t)
+  save(grant('bm_search', { project: 'brand', automatic: true }))
+  for (const extra of [{ project: 'private' }, { all_projects: true }, { projects: ['other'] }]) {
+    await assert.rejects(call('bm_search', { query: 'launch', ...extra }), { status: 400 })
+  }
+  assert.deepEqual(lines(), [])
+  const result = await callMcpTool(folder, 'doug', 'bm_search', { query: 'launch' }, signal, false, true)
+  assert.deepEqual(JSON.parse(result), { project: 'brand', query: 'launch', page_size: 5, output_format: 'json' })
 })

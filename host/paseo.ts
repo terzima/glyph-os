@@ -20,6 +20,7 @@ import type { ChatResult } from './cli.ts'
 
 const VERSION = '0.22.4'
 const CONNECT_MS = 3_000
+const DISCOVERY_MS = 2_000 // With connecting and closing, stays under the client’s ten-second request limit.
 const CLEANUP_MS = 10_000
 const CHAT_MS = 10 * 60_000
 
@@ -39,11 +40,14 @@ type Agent = {
   archive(): Promise<unknown>
 }
 type Workspace = { agents: { create(options: object): Promise<Agent> } }
+type Entry = { provider: string; status: 'ready' | 'loading' | 'error' | 'unavailable'; enabled: boolean; models?: { id: string; isSelectable?: boolean }[] }
+type Listed = { state: Entry['status'] | 'disabled'; models: string[] }
 type Client = {
   connect(): Promise<void>
   close(): Promise<void>
   getConnectionState(): { status: string }
   config: { get(): Promise<{ config: { tools?: { enabled?: boolean } } }> }
+  providers: { snapshot(): Promise<{ entries: Entry[] }> }
   agents: { ref(id: string): Agent }
   workspaces: {
     create(options: object): Promise<Workspace>
@@ -98,13 +102,36 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-// Proves the daemon, password and tool setting. It does not prove that a provider is signed in.
-export async function paseoReady(): Promise<boolean> {
+// Ready proves the daemon, password and tool setting. Neither it nor a model list proves that a provider is signed in.
+export async function paseoStatus(listModels = true): Promise<{ ready: boolean; providers?: Record<'codex' | 'claude', Listed> }> {
+  const client = await open().catch(() => null)
+  if (!client) return { ready: false }
   try {
-    await close(await open())
-    return true
+    if (!listModels) return { ready: true }
+    return { ready: true, providers: await discover(client) }
   } catch {
-    return false
+    return { ready: true } // Chat still works with an exact model ID.
+  } finally {
+    await close(client)
+  }
+}
+
+// A snapshot returns at once and starts Paseo's own lookup, which sends no prompt. A slow lookup continues in
+// the daemon, so a later check finds it. Provider errors can hold private details and stay here.
+async function discover(client: Client) {
+  const deadline = Date.now() + DISCOVERY_MS
+  for (;;) {
+    const { entries } = await within(client.providers.snapshot(), Math.max(1, deadline - Date.now()))
+    const listed = (id: string): Listed => {
+      const entry = entries.find(({ provider }) => provider === id)
+      if (!entry) return { state: 'unavailable', models: [] }
+      if (!entry.enabled) return { state: 'disabled', models: [] }
+      const models = entry.status === 'ready' ? entry.models ?? [] : []
+      return { state: entry.status, models: [...new Set(models.filter(model => model.isSelectable !== false).map(({ id }) => id).filter(validModelId))] }
+    }
+    const found = { codex: listed('codex'), claude: listed('claude') }
+    if (Object.values(found).every(({ state }) => state !== 'loading') || Date.now() + 250 >= deadline) return found
+    await sleep(250)
   }
 }
 
@@ -164,7 +191,7 @@ async function retire(handle: Handle) {
 export async function runPaseo(
   id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
   session?: Session, stream = false,
-): Promise<ChatResult> {
+): Promise<ChatResult & { session?: 'new' | 'continued' }> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
   signal.throwIfAborted()
@@ -189,7 +216,7 @@ export async function runPaseo(
 
   let creating: Promise<unknown> = Promise.resolve()
   let sent = false
-  let result: ChatResult | undefined
+  let result: (ChatResult & { session?: 'new' | 'continued' }) | undefined
   let failure: unknown
   try {
     signal.throwIfAborted()
@@ -245,6 +272,7 @@ export async function runPaseo(
     const { status, lastMessage, final } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
     result = { text: lastMessage, ...reported(provider, usage) }
+    if (session) result.session = continuing ? 'continued' : 'new'
     if (session && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
       session.keep({ workspaceId, agentId, updatedAt: final.updatedAt }, id)
       retained = true

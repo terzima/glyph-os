@@ -404,8 +404,11 @@ export class Store {
                 (peer.profile?.version ?? '') !== consult.version) {
               throw new CommandError(409, 'Choose an available specialist again.')
             }
+            const allowed = contextMemory(state.memories, thread).filter(m => m.scope !== 'agent')
+            const shared = allowed.filter(m => consult.shared?.some(ref => ref.id === m.id && ref.version === m.version))
+            if (shared.length !== (consult.shared?.length ?? 0)) throw new CommandError(409, 'Shared memory changed. Choose the specialist again.')
             specialist = { name: peer.name, model: consult.model,
-              prompt: livePrompt(consult.model, consult.brief ?? command.text, peer, undefined, [], 'fresh') }
+              prompt: livePrompt(consult.model, consult.brief ?? command.text, peer, undefined, [], 'fresh', shared) }
           }
           const selected = command.action
           webSearch = !selected && !consult && canSearch(agent, command.model)
@@ -692,6 +695,8 @@ function parse(input: unknown): Command {
       }
       const consult = fields.consult as Extract<Command, {type:'send'}>['consult']
       if (consult !== undefined && (!consult || typeof consult.agentId !== 'string' || typeof consult.version !== 'string' ||
+          (consult.shared !== undefined && (!Array.isArray(consult.shared) || consult.shared.length > 100 ||
+            consult.shared.some(ref => !ref || typeof ref.id !== 'string' || !Number.isSafeInteger(ref.version)))) ||
           (consult.brief !== undefined && (typeof consult.brief !== 'string' || !consult.brief.trim() || consult.brief.length > 16000)) ||
           typeof consult.model !== 'string' || !canCoordinate(consult.model) || !canCoordinate(model()) ||
           viaPaseo(consult.model) !== viaPaseo(model()) || fields.action !== undefined)) {

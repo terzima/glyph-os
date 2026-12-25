@@ -1,3 +1,4 @@
+import { Knowledge } from './Knowledge'
 import { useEffect, useState } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { matchesMemory, providerFor, type Agent, type Memory, type MemoryImport, type Message, type Thread } from '../contracts'
@@ -14,8 +15,8 @@ const STATUS = { proposed: 'Proposed', active: 'Active', revoked: 'Revoked' }
 type Place = Pick<Memory, 'scope' | 'target'>
 type Fields = Place & Pick<Memory, 'kind' | 'text'>
 /** `base` is the version these edits started from, so the host can refuse a stale write. */
-type Draft = { base?: Memory; sourceId?: string; initial: Fields; fields: Fields }
-type Screen = 'list' | 'pick' | 'restore' | Draft
+type Draft = { proposal?: boolean; base?: Memory; sourceId?: string; initial: Fields; fields: Fields }
+type Screen = 'notes' | 'list' | 'pick' | 'restore' | Draft
 
 type Props = {
   client: GlyphClient
@@ -118,10 +119,10 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
     setLeaving(null)
   }
   const edit = (base: Memory) => go({ base, sourceId: base.sourceId, initial: fieldsOf(base), fields: fieldsOf(base) })
-  const add = (text = '', sourceId?: string) => {
+  const add = (text = '', sourceId?: string, proposal = false) => {
     // A fact is the only kind that is never included by itself.
     const initial: Fields = { kind: 'fact', ...places[0], text }
-    go({ sourceId, initial, fields: initial })
+    go({ sourceId, proposal, initial, fields: initial })
   }
   // Nothing typed here yet, so follow the newer version.
   if (moved && !dirty && latest) setView({ base: latest, sourceId: latest.sourceId, initial: fieldsOf(latest), fields: fieldsOf(latest) })
@@ -157,7 +158,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
     if (!draft) return
     const { base, sourceId, fields } = draft
     // Text taken from a reply waits for a separate approval. The owner's own words do not.
-    const status = base?.status ?? (sourceId ? 'proposed' : 'active')
+    const status = base?.status ?? (sourceId || draft.proposal ? 'proposed' : 'active')
     void run('Saving…', 'That did not save.', async () => {
       await submit(fields, status, base, sourceId)
       go('list')
@@ -336,7 +337,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
           onChangeText={(text) => change({ text })} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           style={[input, { lineHeight: 23, minHeight: 110, maxHeight: narrow ? 220 : 280, paddingVertical: 11, textAlignVertical: 'top' }, growingInput, { borderColor: focused ? colors.accent : colors.line }]} />
         {over > 0 ? <Txt role="status" size={12.5} tone="accent" testID="memory-too-long">Shorten this by {over.toLocaleString('en-US')} characters to save.</Txt> : null}
-        <Txt size={12.5} tone="muted" numberOfLines={2} testID="memory-form-source">{sourceOf({ sourceId })}</Txt>
+        <Txt size={12.5} tone="muted" numberOfLines={2} testID="memory-form-source">{draft?.proposal ? 'Copied from a note · verify the source and scope' : sourceOf({ sourceId })}</Txt>
       </View>
       <View style={{ gap: 6 }}>
         <Txt size={12.5} weight="600" tone="muted">Kind</Txt>
@@ -363,6 +364,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           <Button kind="soft" label="Add" icon="plus" testID="memory-add" disabled={Boolean(busy)} onPress={() => add()} />
           <Button kind="soft" label="From a reply" testID="memory-propose" disabled={Boolean(busy)} onPress={() => { setShown(PAGE); go('pick') }} />
+          <Button kind="soft" label="From notes" testID="memory-notes" disabled={Boolean(busy)} onPress={() => go('notes')} />
           <Button label="Export all versions" tone="muted" testID="memory-export" disabled={Boolean(busy) || !memories.length} onPress={exportAll} />
           <Button label="Save snapshot" tone="muted" testID="memory-snapshot" disabled={Boolean(busy) || !memories.length} onPress={saveSnapshot} />
           <Button label="Restore snapshot" tone="muted" testID="memory-restore-open" disabled={Boolean(busy)} onPress={openRestore} />
@@ -393,7 +395,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
         <Button kind="primary" label={busy ? 'Wait' : 'Keep editing'} testID="memory-keep-editing" onPress={() => setLeaving(null)} />
       </> : <>
         <Button label="Cancel" tone="muted" testID="memory-cancel" disabled={Boolean(busy)} onPress={() => leave('list')} />
-        {draft ? <Button kind="primary" label={draft.base ? 'Save changes' : draft.sourceId ? 'Save proposal' : 'Add memory'} testID="memory-save" disabled={blocked} onPress={save} /> : null}
+        {draft ? <Button kind="primary" label={draft.base ? 'Save changes' : draft.sourceId || draft.proposal ? 'Save proposal' : 'Add memory'} testID="memory-save" disabled={blocked} onPress={save} /> : null}
         {preview ? <Button label="Choose another" testID="memory-restore-back" disabled={Boolean(busy)} onPress={() => { setPreview(undefined); setError('') }} /> : null}
         {restorable.length ? <Button kind="primary" label={`Restore ${restorable.length}`} testID="memory-restore-run" disabled={Boolean(busy)} onPress={restore} /> : null}
       </>}
@@ -401,9 +403,10 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
   ) : null
 
   return (
-    <Sheet title={view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a reply' : view === 'restore' ? 'Restore memory' : view.base ? 'Edit memory' : view.sourceId ? 'Review proposal' : 'Add memory'}
+    <Sheet title={view === 'notes' ? 'Knowledge' : view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a reply' : view === 'restore' ? 'Restore memory' : view.base ? 'Edit memory' : view.sourceId || view.proposal ? 'Review proposal' : 'Add memory'}
       testID="memory-sheet" narrow={narrow} tall page={typeof view === 'string' ? view : 'edit'} header={header} footer={footer} onClose={() => leave('close')}>
-      {view === 'list' ? list() : view === 'pick' ? picker() : view === 'restore' ? restorer() : editor(view)}
+      {view === 'notes' ? <Knowledge client={client} threadId={thread.agentId && !thread.work?.archived ? thread.id : undefined}
+        review={text => add(text, undefined, true)} /> : view === 'list' ? list() : view === 'pick' ? picker() : view === 'restore' ? restorer() : editor(view)}
     </Sheet>
   )
 }

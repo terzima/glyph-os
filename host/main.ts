@@ -1,3 +1,4 @@
+import { knowledge } from './knowledge.ts'
 import { mcpTools, callMcpTool } from './mcp.ts'
 import { dictate } from './dictation.ts'
 import { speechAvailable, SpeechError } from './transcribe.ts'
@@ -8,7 +9,7 @@ import { Phones, PhoneError } from './phones.ts'
 import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
 import { fork } from 'node:child_process'
-import { paseoReady } from './paseo.ts'
+import { paseoStatus } from './paseo.ts'
 import { Library } from './library.ts'
 import { tools } from './tools.ts'
 import { homedir } from 'node:os'
@@ -166,7 +167,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
     '/api/mcp/list': 'POST', '/api/mcp/call': 'POST',
     '/api/speech': 'GET', '/api/dictate': 'POST', '/api/accounts': 'GET', '/api/models': 'GET', '/api/login': 'POST', '/api/state': 'GET', '/api/command': 'POST',
     '/api/memory/snapshot': 'POST', '/api/memory/snapshots': 'GET', '/api/memory/preview': 'GET', '/api/memory/restore': 'POST',
-    '/api/memory/history': 'GET', '/api/memory/search': 'GET', '/api/memory/export': 'POST',
+    '/api/memory/knowledge': 'GET', '/api/memory/history': 'GET', '/api/memory/search': 'GET', '/api/memory/export': 'POST',
     '/api/paseo': 'GET', '/api/library/play': 'POST',
     '/api/library': 'GET', '/api/library/choose': 'POST', '/api/library/reveal': 'POST', '/api/library/import': 'POST',
     '/api/files': 'GET', '/api/import': 'POST', '/api/inspect': 'POST',
@@ -188,6 +189,11 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
       if (error instanceof SpeechError) return json(response, error.status, {error:error.message})
       throw error
     }
+  }
+  if (path === '/api/memory/knowledge') {
+    const query = new URL(request.url!, origin).searchParams.get('q') ?? ''
+    try { return json(response, 200, await knowledge(library, query)) }
+    catch { return json(response, 409, { error: 'Cannot read Knowledge. Check the Library folder on the Mac.' }) }
   }
   if (path === '/api/memory/history') {
     const memoryId = new URL(request.url!, origin).searchParams.get('id')
@@ -231,7 +237,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
   }
   if (path === '/api/paseo') {
     startPaseo()
-    return json(response, 200, { ready: personal(dataDirectory) && await paseoReady(), managed: managed() })
+    return json(response, 200, { ...(personal(dataDirectory) ? await paseoStatus(new URL(request.url!, origin).searchParams.get('models') === '1') : { ready: false }), managed: managed() })
   }
   if (path.startsWith('/api/library')) {
     const params = new URL(request.url!, origin).searchParams

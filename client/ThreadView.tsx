@@ -67,7 +67,7 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           const usage = result?.inputTokens != null && result.outputTokens != null ? result.inputTokens + ' in · ' + result.outputTokens + ' out' : ''
           const observed = providerFor(message.model) ? result?.model ? 'Answered by ' + result.model : message.status === 'completed' ? 'Model unreported' : '' : 'simulated'
           const price = result?.apiUsd != null ? '~$' + result.apiUsd.toFixed(4) + ' API equivalent' : ''
-          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, observed, usage, price, partial && 'Not a final answer', status].filter(Boolean).join(' · ')
+          const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, result?.session === 'continued' ? 'Session continued' : result?.session === 'new' ? 'New session' : '', observed, usage, price, partial && 'Not a final answer', status].filter(Boolean).join(' · ')
           return (
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}

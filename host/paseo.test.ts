@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { PaseoSessions, PaseoError, paseoReady, runPaseo } from './paseo.ts'
+import { PaseoSessions, PaseoError, paseoStatus, runPaseo } from './paseo.ts'
 
 // A stand-in for the SDK root. The real SDK, daemon and CLIs are exercised by a separate disposable fixture.
 const sdk = `
@@ -31,6 +31,11 @@ export function createPaseoClient(config) {
     async close() { log('close'); status = 'disposed' },
     getConnectionState: () => ({ status }),
     config: { get: async () => ({ config: { tools: { enabled: plan.tools ?? false } } }) },
+    providers: { async snapshot() {
+      log('snapshot')
+      if (!plan.catalogs) throw new Error('secret detail')
+      return { entries: plan.catalogs.length > 1 ? plan.catalogs.shift() : plan.catalogs[0] }
+    } },
     agents: { ref: () => agent },
     workspaces: {
       async create(options) {
@@ -43,7 +48,7 @@ export function createPaseoClient(config) {
   }
 }
 `
-type Plan = { snapshot?: object; events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
+type Plan = { catalogs?: object[][]; snapshot?: object; events?: object[]; finish?: object; tools?: boolean; refuse?: boolean; drop?: boolean; stuck?: boolean }
 const usage = { inputTokens: 20, cachedInputTokens: 5, outputTokens: 3, totalCostUsd: 0.25 }
 const done = { events: [{ type: 'turn_completed', usage }], finish: { status: 'idle', lastMessage: 'Hello' } }
 const idle = new AbortController().signal
@@ -82,10 +87,38 @@ test('ready only with the pinned SDK, a loopback password and agent tools off', 
   for (const [name, plan, connection, version, expected] of cases) {
     await t.test(name, async t => {
       const calls = setup(t, plan, connection, version)
-      assert.equal(await paseoReady(), expected)
+      assert.equal((await paseoStatus()).ready, expected)
       assert.ok(!names(calls()).some(call => ['workspace', 'agent', 'send'].includes(call)))
     })
   }
+})
+
+test('lists the models Paseo reports without starting a chat or exposing provider errors', async t => {
+  const entry = (provider: string, status: string, ids: string[] = [], more = {}) =>
+    ({ provider, status, enabled: true, models: ids.map(id => ({ id })), ...more })
+  const codex = { state: 'ready', models: ['gpt-test'] }
+  const cases: [string, Plan, object | undefined, number][] = [
+    ['waits for a lookup', { catalogs: [[entry('codex', 'loading'), entry('claude', 'loading')],
+      [entry('codex', 'ready', ['gpt-test', 'gpt-test', 'bad/id']), entry('claude', 'ready', [], { models: [{ id: 'claude-test[1m]' }, { id: 'hidden', isSelectable: false }] })]] },
+    { codex, claude: { state: 'ready', models: ['claude-test[1m]'] } }, 2],
+    ['one failed', { catalogs: [[entry('codex', 'ready', ['gpt-test']), entry('claude', 'error', ['stale'], { error: 'secret detail' })]] },
+      { codex, claude: { state: 'error', models: [] } }, 1],
+    ['disabled or absent', { catalogs: [[entry('codex', 'unavailable', [], { enabled: false }), entry('other', 'loading')]] },
+      { codex: { state: 'disabled', models: [] }, claude: { state: 'unavailable', models: [] } }, 1],
+    ['no listing', {}, undefined, 1],
+  ]
+  for (const [name, plan, providers, lookups] of cases) {
+    await t.test(name, async t => {
+      const calls = setup(t, plan)
+      const status = await paseoStatus()
+      assert.deepEqual(status, providers ? { ready: true, providers } : { ready: true })
+      assert.deepEqual(names(calls()), ['connect', ...Array(lookups).fill('snapshot'), 'close'])
+    })
+  }
+  await t.test('a slow lookup stays loading and does not hold the check', async t => {
+    setup(t, { catalogs: [[entry('codex', 'ready', ['gpt-test']), entry('claude', 'loading')]] })
+    assert.deepEqual(await paseoStatus(), { ready: true, providers: { codex, claude: { state: 'loading', models: [] } } })
+  })
 })
 
 test('sends the exact prompt once and returns only what Paseo reports', async t => {
@@ -193,8 +226,8 @@ test('only matching chat history resumes, streaming assistant text without priva
   const send = (id: string, context: string, previous: string[]) =>
     runPaseo(id, 'codex', 'test', 'Full ' + id, idle, text => progress.push(text),
       sessions.take('dm', { context, previous, request: 'New ' + id }), true)
-  await send('a', 'profile', [])
-  await send('b', 'profile', ['a'])
+  assert.equal((await send('a', 'profile', [])).session, 'new')
+  assert.equal((await send('b', 'profile', ['a'])).session, 'continued')
   assert.deepEqual(progress.slice(-2), ['Hel', 'Hello'])
   assert.ok(!progress.join('').includes('private'))
   await send('c', 'changed', ['a','b'])

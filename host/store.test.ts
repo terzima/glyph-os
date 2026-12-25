@@ -399,6 +399,27 @@ test('Only the requested specialist gets the isolated question, with no files or
   assert.equal(input.action,undefined)
 })
 
+test('a specialist only receives selected current shared instructions, even through Paseo', t => {
+  const c = setup(t)
+  for (const [scope, target, text] of [['workspace', null, 'Shared'], ['workspace', null, 'Other'], ['agent', 'doug', 'Private']]) {
+    c.store.execute({ id:id(), type:'memory', version:0, kind:'decision', status:'active', scope, target, text })
+  }
+  const state = c.store.snapshot()
+  const thread = state.threads.find(th => th.id === 'dm-doug')
+  const model = 'paseo/codex/test'
+  const confirmedPrompt = livePrompt(model,'Help',state.agents.find(a => a.id === 'doug'),thread,[],'fresh',contextMemory(state.memories,thread))
+  const consult = { agentId:'lola', version:state.agents.find(a => a.id === 'lola')?.profile?.version ?? '', model:'paseo/claude/test' }
+  const send = (text:string, version:number) => c.store.execute({id:id(),type:'send',threadId:'dm-doug',text:'Help',model,confirmedPrompt,
+    consult:{...consult, shared:[{id:state.memories.find(m => m.text === text)!.id,version}]}})
+  assert.throws(() => send('Private',1),/Shared memory changed/)
+  assert.throws(() => send('Shared',2),/Shared memory changed/)
+  send('Shared',1)
+  c.store.pump()
+  const [{input}] = launches(c.provider)
+  assert.match(input.specialist!.prompt,/Shared/)
+  assert.doesNotMatch(input.specialist!.prompt,/Private|Other/)
+})
+
 const workOf = (c: ReturnType<typeof setup>, threadId: string) => c.store.snapshot().threads.find(th => th.id === threadId)!.work
 /** What a device would submit from the project it currently shows. */
 const seen = (c: ReturnType<typeof setup>, threadId: string) => ({

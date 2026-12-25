@@ -35,7 +35,7 @@ Tap the microphone beside Send to start dictation. Tap it again to stop and appe
 
 In a project, approve the saved version in the document editor or the playing cut in **Review draft**. Each project holds one current document and one current cut. Approving another version replaces that baseline and keeps the record. Fresh prompts include approved text and cut metadata. Open the approved cut to revise from its exact edit list. Review shows usage for the linked successful cuts, excluding other chat, unlinked work and failed attempts.
 
-For a second opinion, choose **Consult** in an agent chat using Claude or Codex on either engine. Check the named specialist and model before sending. Both calls stay on the chosen engine. A saved Direct consultation preference takes priority in Direct chats. Otherwise the specialist uses their last Claude or Codex DM model on that engine when available, then the current model. Their profile and the new message go to a separate call. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
+For a second opinion, choose **Consult** in an agent chat using Claude or Codex on either engine. Check the named specialist and model before sending. Both calls stay on the chosen engine. A saved Direct consultation preference takes priority in Direct chats. Otherwise the specialist uses their last Claude or Codex DM model on that engine when available, then the current model. In Paseo, **Choose a different specialist model** overrides that choice for a single consultation. The specialist gets their profile and your question. Select **Share** beside individual active workspace or project instructions to include them. Agent-only instructions and facts stay with the lead. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
 
 ### Optional background host
 
@@ -65,6 +65,22 @@ Open **Memory** in a conversation. Add a note directly or select a reply, trim i
 **Edit → Earlier versions** lets you reuse old text while keeping the current scope and status. Revoking an entry stops automatic inclusion. History replay stops at an exchange that relied on a now-excluded revision. Existing chats, briefs and copies already sent to providers remain intact. Paired devices have owner access to search entries across scopes, including revoked ones.
 
 Choose a Library folder on the Mac, then use **Memory → Export all versions** to write a new Markdown archive under `Brain/`. It includes proposed and revoked versions too. The host keeps the working records in SQLite. The export is for reading. For transfer use **Save snapshot**, copy the unedited `Memory-snapshot-*.md` to the destination Library’s `Brain/` folder, then **Restore snapshot** and review the preview. Existing conflicts and missing targets are protected. Notes tied to absent replies, agents or projects may be blocked. This transfers memory only. No automatic sync runs.
+
+#### Bring notes into Memory
+
+**Memory → From notes** searches the **Knowledge** subfolder of the Library you selected. Put Markdown notes there, including nested folders. An empty search lists up to 20 notes. Search matches a phrase in the filename or body. Paired owner devices can read this folder. Use a dedicated folder with notes you intend to share. Glyph skips hidden files, links and files over 256 KiB. Each scan stops at 5,000 entries, eight levels or 32 MiB.
+
+**Review excerpt** copies a passage with an editable source line. Trim the text, choose a scope and save a proposal. Activate it when ready. A changed or deleted file won’t update the saved copy. Revoke or edit the copy in Memory. Keep archives under **Brain** separate from searchable notes.
+
+For optional ranked search, use an existing [Basic Memory local project](https://docs.basicmemory.com/local/cli-basics) with the Mac’s MCP setup described below. Tested with Basic Memory 1.1.0. Add an entry like this to the existing tools list, substituting your executable path, local project and agent ID.
+
+```json
+{"id":"brand-notes","agent":"lola","label":"Search brand notes","tool":"bm_search","project":"brand","command":"/absolute/path/to/basic-memory","args":["mcp"]}
+```
+
+Open that agent’s chat, choose **Memory → From notes**, enter a query and press **Basic Memory · brand**. Glyph requests five results for that project. The project can live outside the Library. Keep Basic Memory’s index current and review excerpts for stale information. Its first local setup can require a model download. Basic Memory may add metadata when indexing, so use a copy for originals that must stay unchanged.
+
+The grant above allows manual searches on the Mac. For phone access add `"paired":true`. For agent lookups also add `"automatic":true` and enable **Automatic MCP** for the agent. Automatic results go directly to the model as unverified context. They never activate a preference by themselves. Removing the grant stops future searches and leaves reviewed copies intact.
 
 ### Bring an agent from another workspace
 
@@ -104,9 +120,9 @@ Direct connections need no Paseo installation. For Paseo, run the following once
 npm run paseo:setup
 ```
 
-Start the host and open **Model & usage**. Select **Paseo**, choose Codex or Claude, pick or enter an exact model ID and press **Use through Paseo**. Suggestions come from Direct. Service readiness does not confirm model or account availability. Paseo controls accounts, billing and retained request history. Check its settings before sending. Paseo’s own agent tools and relay are disabled. Glyph Library tools still work through the host. Frame sharing and web search require Direct Codex. Codex can still read local files before a tool attempt fails the turn. Only use this with a trusted local setup. Stopping or disconnecting may leave work running. Check before repeating a request.
+Start the host and open **Model & usage**. Select **Paseo**, choose Codex or Claude, pick or enter an exact model ID and press **Use through Paseo**. Selecting Paseo asks its daemon for available models. If discovery is incomplete, the picker labels suggestions from Direct. The choice still runs through Paseo. Service readiness does not confirm model or account availability. Paseo controls accounts, billing and retained request history. Check its settings before sending. Paseo’s own agent tools and relay are disabled. Glyph Library tools still work through the host. Frame sharing and web search require Direct Codex. Codex can still read local files before a tool attempt fails the turn. Only use this with a trusted local setup. Stopping or disconnecting may leave work running. Check before repeating a request.
 
-Ordinary Paseo follow-ups can continue the same session for up to 15 minutes of inactivity while the host stays running. Glyph sends just the new request when the reviewed context still matches. If older messages leave the six-exchange or 24,000-character window, Glyph starts a separate session with the current context. Attachments, consultations and one-time facts run separately. **Context → None** starts a separate request without chat history. Live replies can change until completion.
+For eligible chats the reply shows **New session** or **Session continued**. Ordinary Paseo follow-ups can continue the same session for up to 15 minutes of inactivity while the host stays running. Glyph sends just the new request when the reviewed context still matches. If older messages leave the six-exchange or 24,000-character window, Glyph starts a separate session with the current context. Attachments, consultations and one-time facts run separately. **Context → None** starts a separate request without chat history. Live replies can change until completion.
 
 Return to **Direct** and choose a model to switch back. The service removes its connection and configuration files when the host stops normally. To disable startup, quit the host and remove only the `managed` marker in the Paseo installation folder. On relaunch Glyph waits for a running service and recovers stale launcher files. It saves unrecognized settings separately. Preserve any history you need.
 

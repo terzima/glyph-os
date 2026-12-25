@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { canConsult, viaPaseo, models, validModelId, modelId, type Message, type Catalog, liveModels, providers, providerFor, type Accounts, type Agent, type ProviderId, type Model } from '../contracts'
 import type { GlyphClient } from './connection'
@@ -94,6 +94,7 @@ function Connections({ client, onPick, model, consult }: { client: GlyphClient; 
   </View>
 }
 
+type PaseoProviders = Awaited<ReturnType<GlyphClient['paseoStatus']>>['providers']
 type PaseoStatus = 'checking' | 'ready' | 'starting' | 'unavailable' | 'unknown'
 
 function EngineOption({ label, detail, selected, current, testID, onPress }: { label: string; detail: string; selected: boolean; current: boolean; testID: string; onPress(): void }) {
@@ -107,7 +108,7 @@ function EngineOption({ label, detail, selected, current, testID, onPress }: { l
   )
 }
 
-function PaseoModels({ client, model, status, onRetry, onPick }: { client: GlyphClient; model?: Model; status: PaseoStatus; onRetry(): void; onPick(model: Model): void }) {
+function PaseoModels({ client, model, status, providers, onRetry, onPick }: { client: GlyphClient; model?: Model; status: PaseoStatus; providers: PaseoProviders; onRetry(): void; onPick(model: Model): void }) {
   const colors = useColors()
   const saved = model && providerFor(model)
   const start = saved === 'claude' ? 'claude' : 'codex'
@@ -122,7 +123,15 @@ function PaseoModels({ client, model, status, onRetry, onPick }: { client: Glyph
   }
   useEffect(load, [client])
   const slug = slugs[provider].trim()
-  const suggestions = catalog?.[provider] ?? []
+  const listed = providers?.[provider]
+  const discovered = Boolean(listed?.models.length)
+  const suggestions = listed?.models.length ? listed.models : catalog?.[provider] ?? []
+  const name = provider === 'codex' ? 'Codex' : 'Claude'
+  const problem = status !== 'ready' || discovered ? '' : {
+    ready: `Paseo listed no usable ${name} models. `, loading: `Paseo is still looking up ${name} models. Check again in a moment. `,
+    error: `Paseo couldn’t list ${name} models. `, unavailable: `Paseo can’t find ${name} on your Mac. `,
+    disabled: `${name} is turned off in Paseo. `, unknown: 'Couldn’t get models from Paseo. ',
+  }[listed?.state ?? 'unknown']
   const choose = (value: string) => setSlugs(now => ({ ...now, [provider]: value }))
   const routed = model !== undefined && viaPaseo(model)
   return <View style={{ gap: 10 }}>
@@ -146,10 +155,10 @@ function PaseoModels({ client, model, status, onRetry, onPick }: { client: Glyph
         selected={provider === id} onPress={() => setProvider(id)} />)}
     </View>
     <View style={{ gap: 2 }}>
-      <Txt weight="600">Suggested models</Txt>
-      <Txt size={13} tone="muted">From Glyph’s Direct model list. Your Paseo account may not offer all of them.</Txt>
+      <Txt weight="600">{discovered ? 'Models from Paseo' : 'Suggested models'}</Txt>
+      <Txt size={13} tone="muted" role="status" testID="paseo-models-source">{discovered ? 'Listed by Paseo on your Mac.' : problem + 'From Glyph’s Direct model list.'} Your Paseo account may not offer all of them.</Txt>
     </View>
-    {suggestions.length ? <View role="radiogroup" aria-label="Suggested models" style={{ gap: 2 }}>
+    {suggestions.length ? <View role="radiogroup" aria-label={discovered ? 'Models from Paseo' : 'Suggested models'} style={{ gap: 2 }}>
       {suggestions.map(id => <Choice key={id} label={id} selected={id === slug} detail={id.includes('fable') ? 'May cost extra' : undefined}
         testID={'paseo-choose-' + id} onPress={() => choose(id)} />)}
     </View> : <Txt role="status" size={13} tone="muted">{failed ? 'Couldn’t load suggestions. Enter a model ID below.' : catalog ? 'No suggestions for this provider. Enter a model ID below.' : 'Loading suggestions…'}</Txt>}
@@ -166,19 +175,26 @@ function PaseoModels({ client, model, status, onRetry, onPick }: { client: Glyph
 }
 
 /** With preference set, this picks an agent’s saved model. Saved consultation overrides apply to Direct chats. */
-export function ModelSheet({ client, model, onPick, messages = [], title = 'Model & usage', preference, ...sheet }: SheetProps & {
-  client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'
+export function ModelSheet({ client, model, onPick, messages = [], title = 'Model & usage', preference, paseoOnly, ...sheet }: SheetProps & {
+  client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'; paseoOnly?: boolean
 }) {
   const consult = preference === 'consult'
   const fixture = client.getState().snapshot?.fixture
   const routed = !consult && model !== undefined && viaPaseo(model)
-  const [paseo, setPaseo] = useState(routed)
+  const [paseo, setPaseo] = useState(paseoOnly || routed)
   const [status, setStatus] = useState<PaseoStatus>('checking')
+  const [providers, setProviders] = useState<PaseoProviders>()
+  const request = useRef(0)
   const check = () => {
+    const id = ++request.current
     setStatus('checking')
-    void client.paseoStatus().then(({ready, managed}) => setStatus(ready ? 'ready' : managed ? 'starting' : 'unavailable'), () => setStatus('unknown'))
+    void client.paseoStatus(paseo).then(({ready, managed, providers}) => {
+      if (id !== request.current) return
+      setStatus(ready ? 'ready' : managed ? 'starting' : 'unavailable')
+      setProviders(providers)
+    }, () => { if (id !== request.current) return; setStatus('unknown'); setProviders(undefined) })
   }
-  useEffect(() => { if (!consult) check() }, [client, consult])
+  useEffect(() => { if (!consult) check() }, [client, consult, paseo])
   const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
   const measured = turns.filter(m => m.result?.inputTokens != null && m.result.outputTokens != null)
   const tokens = measured.reduce((n, m) => n + m.result!.inputTokens! + m.result!.outputTokens!, 0)
@@ -192,7 +208,7 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
         <Txt>{measured.length ? tokens.toLocaleString() + ' tokens' : 'Tokens unknown'} · {priced.length ? '$' + estimate.toFixed(4) : 'Unknown'} API equivalent</Txt>
         <Txt size={12} tone="muted">Token counts for {measured.length}/{turns.length} replies. Estimated API prices for {priced.length}/{turns.length}. Estimates use reported costs or standard rates for the requested Codex model when the serving model is unknown. Subscription charges may differ.</Txt>
       </View> : null}
-      {consult ? <Txt size={13} tone="muted">This preference applies to Direct consultations. Paseo chats use the specialist’s last Paseo chat model or the lead’s model.</Txt> : <View style={{ gap: 8 }}>
+      {paseoOnly ? <Txt tone="muted">This choice applies to the specialist for one consultation through Paseo.</Txt> : consult ? <Txt size={13} tone="muted">This preference applies to Direct consultations. Paseo chats use the specialist’s last Paseo chat model or the lead’s model.</Txt> : <View style={{ gap: 8 }}>
         <Txt weight="600">{preference ? 'Run through' : 'Run this conversation through'}</Txt>
         <View role="radiogroup" aria-label="Engine" style={{ flexDirection: 'row', gap: 8 }}>
           <EngineOption testID="engine-direct" label="Direct" detail="Your Mac’s CLI accounts" selected={!paseo}
@@ -206,9 +222,9 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
           : 'Direct uses the CLI accounts signed in on your Mac. Plan limits and paid extras can apply.'}</Txt>
         <Txt size={13} tone="muted"><Txt size={13} weight="600">History. </Txt>{paseo ? 'Paseo keeps its own copy of each request and reply. ' : ''}Your Glyph conversation stays when you switch. By default, only recent replies from the same engine and provider are used as context.{preference ? '' : ' Use Context beside the composer to change that for a message.'}</Txt>
       </View>}
-      {paseo ? <PaseoModels client={client} model={model} status={status} onRetry={check} onPick={onPick} />
+      {paseo ? <PaseoModels client={client} model={model} status={status} providers={providers} onRetry={check} onPick={onPick} />
         : <Connections client={client} model={routed ? undefined : model} onPick={onPick} consult={consult} />}
-      {consult || !fixture ? null : <>
+      {paseoOnly || consult || !fixture ? null : <>
       <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>
         {models.filter(name => !providerFor(name)).map((name, index) => <Choice key={name} label={name} detail="simulated" selected={name === model} testID={`model-${index}`} onPress={() => onPick(name)} />)}
