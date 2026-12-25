@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type RunInput = {
+  automatic?: { agent: string; remote: boolean }
   threadId?: string
   continuation?: { context: string; previous: string[]; request: string }
   webSearch?: boolean

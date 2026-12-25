@@ -7,13 +7,14 @@ import { personal, Runtime } from './runtime.ts'
 import type { Memory } from '../contracts/index.ts'
 import { CommandError, Store } from './store.ts'
 
-export type Request = { seq: number; type: 'memory-import'; revisions: Memory[]; plan?: string } | { seq: number; type: 'memory'; query?: string; memoryId?: string } | { seq: number; type: 'project'; id: string } | { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown } | { type: 'close' }
+export type Request = { seq: number; type: 'memory-import'; revisions: Memory[]; plan?: string } | { seq: number; type: 'memory'; query?: string; memoryId?: string } | { seq: number; type: 'project'; id: string } | { seq: number; type: 'state' } | { seq: number; type: 'command'; body: unknown; remote: boolean } | { type: 'close' }
 export type Reply = { seq: number; status: number; body: unknown }
 
 const port = parentPort!
 const directory = workerData as string
 const profiles = new Profiles(personal(directory) ? join(homedir(), 'Glyph OS', 'Agents') : join(directory, 'agents'), directory)
-const store = new Store(join(directory, 'glyph.sqlite'), new Runtime(directory), Date.now, profiles)
+const fixture = process.env.GLYPH_TEST_FIXTURE === '1'
+const store = new Store(join(directory, 'glyph.sqlite'), new Runtime(directory, fixture), Date.now, profiles, fixture)
 
 // The index is a copy of saved memory, so a damaged one never outlives a restart or stops the host.
 try { store.rebuildMemorySearch() } catch (error) { console.error(error) }
@@ -32,7 +33,7 @@ function handle(request: Exclude<Request, { type: 'close' }>): Reply {
     if (request.type === 'memory-import') return { seq: request.seq, status: 200,
       body: request.plan === undefined ? store.previewMemory(request.revisions) : store.restoreMemory(request.revisions, request.plan) }
     const body = request.type === 'project' ? store.projectFolder(request.id)
-      : request.type === 'state' ? store.snapshot() : store.execute(request.body)
+      : request.type === 'state' ? store.snapshot() : store.execute(request.body, request.remote)
     return { seq: request.seq, status: 200, body }
   } catch (error) {
     if (error instanceof CommandError || error instanceof ProfileError) return { seq: request.seq, status: error.status, body: { error: error.message } }

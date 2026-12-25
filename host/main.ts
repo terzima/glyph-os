@@ -64,6 +64,19 @@ if (savedPort !== 0 && (!Number.isInteger(savedPort) || savedPort < 1024 || save
 }
 let origin = ''
 let stopping = false
+let service: ReturnType<typeof fork> | undefined
+const managed = () => personal(dataDirectory) && existsSync(join(homedir(), '.local/share/glyph-os/paseo/managed'))
+
+function startPaseo() {
+  if (stopping || service || !managed()) return
+  const launcher = fork(new URL('../scripts/paseo.mjs', import.meta.url), [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+  service = launcher
+  launcher.on('error', () => console.error('Paseo could not start.'))
+  launcher.on('close', () => {
+    service = undefined
+    if (!stopping) console.error('Paseo stopped. Open Model & usage to retry.')
+  })
+}
 
 const pending = new Map<number, (reply: Reply) => void>()
 let seq = 0
@@ -86,14 +99,19 @@ function startWriter(first: boolean) {
     for (const [id, resolve] of pending) {
       resolve({ seq: id, status: 503, body: { error: 'The host is restarting. Try again.' } })
     }
-    if (stopping) process.exit(0)
+    if (stopping) {
+      if (!service) process.exit(0)
+      service.once('close', () => process.exit(0))
+      setTimeout(() => process.exit(0), 2300)
+      return
+    }
     if (!ready) process.exit(1)
     worker = startWriter(false)
   })
   return writer
 }
 
-function ask(request: { type:'memory-import'; revisions:Memory[]; plan?:string } | { type:'memory'; query?:string; memoryId?:string } | { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown }) {
+function ask(request: { type:'memory-import'; revisions:Memory[]; plan?:string } | { type:'memory'; query?:string; memoryId?:string } | { type: 'project'; id: string } | { type: 'state' } | { type: 'command'; body: unknown; remote: boolean }) {
   const id = ++seq
   return new Promise<Reply>(resolve => {
     pending.set(id, reply => {
@@ -211,7 +229,10 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
       throw error
     }
   }
-  if (path === '/api/paseo') return json(response, 200, { ready: personal(dataDirectory) && await paseoReady() })
+  if (path === '/api/paseo') {
+    startPaseo()
+    return json(response, 200, { ready: personal(dataDirectory) && await paseoReady(), managed: managed() })
+  }
   if (path.startsWith('/api/library')) {
     const params = new URL(request.url!, origin).searchParams
     const id = params.get('id') ?? ''
@@ -318,7 +339,7 @@ async function api(request: IncomingMessage, response: ServerResponse, path: str
       return json(response,500,{error:'The tool could not complete the request.'})
     }
   }
-  const reply = await ask({ type: 'command', body })
+  const reply = await ask({ type: 'command', body, remote })
   json(response, reply.status, reply.body)
 }
 
@@ -411,12 +432,7 @@ server.on('listening', () => {
       process.exit(1)
     }
   }
-  if (personal(dataDirectory) && existsSync(join(homedir(), '.local/share/glyph-os/paseo/managed'))) {
-    // The launcher owns its daemon and shuts it down when this host disconnects.
-    const service = fork(new URL('../scripts/paseo.mjs', import.meta.url), [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
-    service.on('error', () => console.error('Paseo could not start.'))
-    service.on('exit', () => { if (!stopping) console.error('Paseo stopped. Check the local service.') })
-  }
+  startPaseo()
   console.log(address)
   void phones.resume(startServe, phoneHandler).catch(() => console.error('Private access unavailable. Check Phone access on the Mac.'))
 })
@@ -424,6 +440,7 @@ server.on('listening', () => {
 function stop() {
   if (stopping) return
   stopping = true
+  if (service?.connected) service.disconnect()
   phones.stop()
   server.close()
   worker.postMessage({ type: 'close' } satisfies Request)

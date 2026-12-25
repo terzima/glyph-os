@@ -32,7 +32,7 @@ export type Artifact = { references?: MediaSelection; previous?: { name: string;
 export type Consultation = { brief?: string; agentId: string; model: Model; version: string }
 export const canCoordinate = (model: Model) => ['codex','claude'].includes(providerFor(model) ?? '')
 export const canConsult = (model: Model) => !viaPaseo(model) && canCoordinate(model)
-export type TurnResult = { advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
+export type TurnResult = { toolCalls?: string[]; advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = {
   read: { label: 'Read documents', detail: 'Read selected notes, transcripts or data files.' },
@@ -40,17 +40,26 @@ export const libraryTools = {
   analyze: { label: 'Analyze footage', detail: 'Review clip timing and available speech transcripts without rendering a video.' },
 } as const
 
-export const agentTools = { ...libraryTools, web: { label: 'Web search · direct Codex' } }
+export const agentTools = {
+  ...libraryTools,
+  web: { label: 'Web search · direct Codex' },
+  inventory: { label: 'Automatic Library search · share matching filenames and sizes with the model' },
+  automaticMcp: { label: 'Automatic MCP · share results of approved read-only tools with the model' },
+}
 
 export function canSearch(agent: Agent | undefined, model: Model) {
-  return !!agent?.tools?.includes('web') && providerFor(model) === 'codex' && !viaPaseo(model)
+  return !agent?.tools?.includes('automaticMcp') && !agent?.tools?.includes('inventory') && !!agent?.tools?.includes('web') && providerFor(model) === 'codex' && !viaPaseo(model)
 }
 
 function toolContext(agent: Agent, model: Model) {
   const enabled = Object.entries(libraryTools).filter(([id]) => agent.tools?.includes(id))
-  if (!enabled.length) return 'Library tools are off for this agent. The owner can enable them in agent settings under Tools.'
+  const auto = agent.tools?.includes('automaticMcp') || agent.tools?.includes('inventory')
+  if (!enabled.length && !auto) return 'Library tools are off for this agent. The owner can enable them in agent settings under Tools.'
   return [
     'Current Glyph tools override earlier claims about access. Glyph runs these for you on the host. No shell access is needed.',
+    agent.tools?.includes('inventory') && 'Automatic Library search can share matching file names and sizes with this model in ordinary chats.',
+    agent.tools?.includes('automaticMcp') && 'Approved automatic MCP tools may share read-only results with this model in ordinary chats.',
+    auto && 'Only call the tools listed for this request. Up to three lookups per message. No uploads or writes.',
     ...enabled.map(([, tool]) => tool.label + ' — ' + tool.detail),
     enabled.some(([id]) => id === 'cut' || id === 'analyze') &&
       'Glyph uses FFprobe and optional local Whisper. Only use supplied timing, transcripts and images as evidence.',
@@ -126,7 +135,7 @@ export function currentApprovals(approvals: Approval[], threadId?: string) {
   return approvals.filter(a => a.threadId === threadId &&
     !approvals.some(b => b.threadId === a.threadId && b.kind === a.kind && b.version > a.version))
 }
-export type Snapshot = { approvals: Approval[]; memories: Memory[]; revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
+export type Snapshot = { fixture?: true; approvals: Approval[]; memories: Memory[]; revision: number; agents: Agent[]; threads: Thread[]; messages: Message[]; drafts: Record<string,string> }
 export type Command = { id: string } & (
   | { type: 'recover' }
   /** version is the current approval the owner saw, or 0 for none. */
@@ -134,7 +143,7 @@ export type Command = { id: string } & (
   | { type: 'approve'; kind: 'document'; threadId: string; version: number; name: string; text: string }
   | ({ type: 'memory'; memoryId?: string } & Omit<Memory, 'id' | 'updatedAt'>)
   | { type: 'send'; consult?: Consultation; fact?: MemoryRef; action?: ToolRequest; history?: HistoryMode; confirmedPrompt?: string; threadId: string; text: string; model: Model }
-  | { type: 'create'; title: string; model: Model }
+  | { type: 'create'; agentId?: string; title: string; model: Model }
   | { type: 'promote'; sourceMessageId: string; title: string; brief?: string; sourceIds?: string[] }
   | ({ type: 'importAgent' } & AgentImport)
   | { type: 'setTool'; agentId: string; tool: string; enabled: boolean; version: number }

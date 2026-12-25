@@ -11,7 +11,7 @@
   "scripts": {
     "paseo:setup": "node scripts/setup-paseo.mjs",
     "test": "npm run check && npm run test:journey",
-    "check": "node scripts/check.mjs && npm run lint && node --test host/*.test.ts",
+    "check": "node scripts/check.mjs && npm run lint && node --test host/*.test.ts scripts/paseo.test.mjs",
     "build:web": "CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 expo export --platform web --output-dir dist/web --clear",
     "build:mac": "npm run build:web && bash desktop/build.sh",
     "test:journey": "npm run build:web && node --test tests/journeys/*.mjs",

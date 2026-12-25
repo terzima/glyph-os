@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 
-async function startHost(t, accounts = false) {
+async function startHost(t, accounts = false, fixture = true) {
   const home = await mkdtemp(join(tmpdir(), 'glyph-journey-'))
   const data = accounts ? join(home, 'Library/Application Support/local.glyph.os') : home
   if (accounts) {
@@ -28,7 +28,9 @@ else if (process.argv[2] === 'exec') {
   const prompt = fs.readFileSync(0, 'utf8')
   fs.writeFileSync(process.env.HOME + '/prompt', prompt)
   if (prompt.includes('Assess only the headline')) fs.writeFileSync(process.env.HOME + '/specialist', prompt)
-  const text = prompt.includes('GLYPH_CUT') && prompt.includes('Now render') ? 'GLYPH_CUT' + String.fromCharCode(10) + JSON.stringify({aspect:'square',clips:[{source:1,start:0,end:0.5}],musicVolume:0.1,overlays:[{kind:'title',text:'Hello',start:0,end:0.4}]})
+  const text = prompt.includes('Find my test footage') && prompt.includes('GLYPH_TOOL')
+    ? prompt.includes('Sample-A.mp4') ? 'Found the footage' : 'GLYPH_TOOL' + String.fromCharCode(10) + JSON.stringify({id:'library',args:{query:'Sample'}})
+    : prompt.includes('GLYPH_CUT') && prompt.includes('Now render') ? 'GLYPH_CUT' + String.fromCharCode(10) + JSON.stringify({aspect:'square',clips:[{source:1,start:0,end:0.5}],musicVolume:0.1,overlays:[{kind:'title',text:'Hello',start:0,end:0.4}]})
     : prompt.includes('Revise the following cut') ? JSON.stringify({aspect:'vertical',clips:[{source:1,start:0.1,end:0.5}]})
     : prompt.includes('Plan a first cut') ? JSON.stringify({aspect:'vertical',clips:[{source:1,start:0,end:0.5}]})
     : prompt.includes('Read this brief') ? prompt.includes('New question') ? 'Third reply' : 'Brief reply' : 'Synthetic CLI reply'
@@ -39,7 +41,7 @@ else if (process.argv[2] === 'exec') {
     }
   }
   const child = spawn(process.execPath, ['host/main.ts', data, resolve('dist/web')], {
-    env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit']
+    env: { ...process.env, HOME: home, GLYPH_TEST_FIXTURE: fixture ? '1' : '' }, stdio: ['ignore', 'pipe', 'inherit']
   })
   const closed = once(child, 'close')
   t.after(async () => {
@@ -812,4 +814,41 @@ test('J05: references guide a cut and its revision without becoming footage', { 
   assert.deepEqual(next.sources, first.sources)
   assert.deepEqual(next.references.map(f => f.name), ['Style one.mp4', 'Style two.mp4'])
   assert.doesNotMatch(await readFile(join(home, 'prompt'), 'utf8'), /attached still frames/)
+})
+
+test('a live-only new chat can use Lola and find approved Library filenames without reading files', {timeout:30000}, async t => {
+  const {url, home, state} = await startHost(t, true, false)
+  const browser = await chromium.launch({channel:'chrome'})
+  t.after(() => browser.close())
+  const page = await openClient(browser, url, {width:1280,height:820})
+  const ui = id => page.getByTestId(id)
+  await ui('agent-lola').click()
+  await ui('header-avatar').click()
+  await ui('agent-tab-tools').click()
+  await ui('tool-access-inventory').click()
+  await ui('tool-access-inventory').getByText('Turn off').waitFor()
+  await ui('sheet-close').click()
+  await ui('attach-files').click()
+  const folder = await ui('library-folder').innerText()
+  await writeFile(join(folder, 'Sample-A.mp4'), 'Private bytes')
+  await writeFile(join(folder, 'Unrelated.mp4'), 'Other')
+  await ui('sheet-close').click()
+  await ui('new-chat').click()
+  await ui('new-chat-agent-lola').click()
+  await ui('model-picker').click()
+  assert.equal(await ui('model-0').count(), 0)
+  await ui('models-codex').click()
+  await ui('choose-gpt-6.3-astra').click()
+  await ui('composer').fill('Find my test footage')
+  await ui('send').click()
+  await ui('conversation').getByText('Found the footage', {exact:true}).first().waitFor()
+  const snapshot = await state()
+  const reply = snapshot.messages.at(-1)
+  const thread = snapshot.threads.find(th => th.id === reply.threadId)
+  assert.equal(thread.agentId, 'lola')
+  assert.equal(thread.kind, 'chat')
+  assert.deepEqual(reply.result.toolCalls, ['Library search'])
+  assert.equal(await ui('tool-receipt').innerText(), 'Used Library search')
+  assert.equal(reply.result.inputTokens, 84)
+  assert.doesNotMatch(await readFile(join(home, 'prompt'), 'utf8'), /Private bytes|Unrelated.mp4/)
 })

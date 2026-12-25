@@ -72,6 +72,7 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
               {meta ? <Txt size={12} tone={live ? 'accent' : 'muted'} testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
+              {result?.toolCalls?.length ? <Txt size={12} tone="muted" testID="tool-receipt">Used {result.toolCalls.join(' · ')}</Txt> : null}
               {result?.advice && <>
                 <Button label={(evidence === message.id ? 'Hide' : 'View') + ' advice · ' + result.advice.name + ' · ' + result.advice.model}
                   testID="consult-evidence" onPress={() => showEvidence(evidence === message.id ? undefined : message.id)} />
@@ -141,7 +142,8 @@ type ComposerProps = {
   speech: Speech
   onDictated(words: string): void
   text: string
-  model: Model
+  /** Without one, Send asks for a model instead of sending. */
+  model?: Model
   placeholder: string
   /** A reply is running or a send is unconfirmed. Typing stays available. */
   busy: boolean
@@ -160,8 +162,8 @@ export function Composer({ speech, onDictated, text, model, placeholder, busy, s
   const colors = useColors()
   const [focused, setFocused] = useState(false)
   const dictation = useDictation(speech, onDictated)
-  const engine = viaPaseo(model) ? 'Paseo' : providerFor(model) ? 'Direct' : 'Demo'
-  const name = modelId(model) ?? model
+  const engine = !model ? 'Choose a model' : viaPaseo(model) ? 'Paseo' : providerFor(model) ? 'Direct' : 'Demo'
+  const name = model && (modelId(model) ?? model)
   const send = () => {
     if (!busy && !dictation.active) onSend()
   }
@@ -183,9 +185,9 @@ export function Composer({ speech, onDictated, text, model, placeholder, busy, s
           style={[{ color: colors.ink, fontSize: 16, lineHeight: 23, minHeight: 42, maxHeight: 220, paddingHorizontal: 9, paddingVertical: 9, textAlignVertical: 'top' }, growingInput]}
         />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Button label={`Engine: ${engine}. Model: ${name}. Change`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '60%', flexShrink: 1 }}>
+          <Button label={name ? `Engine: ${engine}. Model: ${name}. Change` : engine} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '60%', flexShrink: 1 }}>
             <Txt testID="composer-engine" size={13} weight="600" tone={engine === 'Paseo' ? 'accent' : 'ink'}>{engine}</Txt>
-            <Txt numberOfLines={1} size={13} tone="muted" style={{ flexShrink: 1 }}>{name} ▾</Txt>
+            <Txt numberOfLines={1} size={13} tone="muted" style={{ flexShrink: 1 }}>{name ? name + ' ' : ''}▾</Txt>
           </Button>
           <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
           <Button label="Attach files" icon="plus" iconOnly testID="attach-files" onPress={onAttach} />

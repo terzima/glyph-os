@@ -28,9 +28,11 @@ export class Store {
   now: () => number
 
   profiles?: Profiles
-  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist' | 'grants' | 'webSearch' | 'continuation' | 'threadId'>>()
+  private prompts = new Map<string, Pick<RunInput, 'prompt' | 'action' | 'specialist' | 'grants' | 'webSearch' | 'continuation' | 'threadId' | 'automatic'>>()
 
-  constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles) {
+  private fixture: boolean
+  constructor(path: string, provider: Provider, now: () => number = Date.now, profiles?: Profiles, fixture = true) {
+    this.fixture = fixture
     this.profiles = profiles
     this.provider = provider
     this.now = now
@@ -202,10 +204,10 @@ export class Store {
         ...(memoryRefs ? { memoryRefs: JSON.parse(String(memoryRefs)) } : {}),
       })) as unknown as Message[]
     const drafts = this.db.prepare('SELECT threadId, text FROM drafts').all() as { threadId: string; text: string }[]
-    return { revision, agents, threads, messages, memories: this.memory(), approvals: this.approvals(), drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
+    return { ...(this.fixture ? { fixture: true as const } : {}), revision, agents, threads, messages, memories: this.memory(), approvals: this.approvals(), drafts: Object.fromEntries(drafts.map(d => [d.threadId, d.text])) }
   }
 
-  execute(input: unknown): Receipt {
+  execute(input: unknown, remote = false): Receipt {
     const command = parse(input)
     const hash = createHash('sha256').update(JSON.stringify(command)).digest('hex')
     return this.transaction(() => {
@@ -215,7 +217,7 @@ export class Store {
         if (command.type !== 'recover' && prior.hash !== hash) throw new CommandError(409, 'This command ID was already used for a different action')
         return JSON.parse(prior.receipt) as Receipt
       }
-      const receipt = this.apply(command)
+      const receipt = this.apply(command, remote)
       this.db.prepare('INSERT INTO receipts VALUES (?, ?, ?)').run(command.id, hash, JSON.stringify(receipt))
       this.bump()
       return receipt
@@ -341,7 +343,7 @@ export class Store {
     this.db.exec('UPDATE meta SET revision = revision + 1')
   }
 
-  private apply(command: Command): Receipt {
+  private apply(command: Command, remote: boolean): Receipt {
     switch (command.type) {
       // Fence late delivery in the same transaction as the receipt lookup.
       case 'recover':
@@ -382,12 +384,14 @@ export class Store {
         return {}
       }
       case 'send': {
+        if (!this.fixture && !providerFor(command.model)) throw new CommandError(400, 'Choose a connected model before sending.')
         const thread = this.thread(command.threadId)
         if (this.workState(thread.id).archived) throw new CommandError(409, 'This project is archived. Reopen it before sending.')
         let webSearch = false
         let grants: string[] = []
         let specialist: RunInput['specialist']
         let prompt
+        let automatic: RunInput['automatic']
         let continuation: RunInput['continuation']
         let memory: Memory[] = []
         if (providerFor(command.model)) {
@@ -420,7 +424,11 @@ export class Store {
           if (command.fact && !memory.some(m => m.kind === 'fact')) throw new CommandError(409, 'Choose an active fact in this conversation again.')
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
-          if (viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
+          if (!selected && !consult && agent && (grants.includes('inventory') || grants.includes('automaticMcp'))) {
+            automatic = { agent: agent.id, remote }
+            webSearch = false
+          }
+          if (!automatic && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
             const base = livePrompt(command.model, '', agent, current, [], 'fresh', memory, state.approvals)
             continuation = {
               context: createHash('sha256').update(JSON.stringify([command.model, base])).digest('hex'),
@@ -440,13 +448,17 @@ export class Store {
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
         this.db.prepare("INSERT INTO runs VALUES (?, 'queued')").run(messageId)
-        if (prompt) this.prompts.set(messageId, { threadId: thread.id, continuation, prompt, action: command.action, specialist, webSearch, grants })
+        if (prompt) this.prompts.set(messageId, { threadId: thread.id, automatic, continuation, prompt, action: command.action, specialist, webSearch, grants })
         this.record(messageId, 'queued')
         this.db.prepare('DELETE FROM drafts WHERE threadId = ?').run(command.threadId)
         return { threadId: command.threadId, messageId }
       }
       case 'create':
-        return { threadId: this.addThread(command.title, 'chat', null, command.model, null) }
+        if (!this.fixture && !providerFor(command.model)) throw new CommandError(400, 'Choose a connected model before starting a chat.')
+        if (command.agentId && !this.db.prepare('SELECT 1 FROM agents WHERE id=?').get(command.agentId)) {
+          throw new CommandError(400, 'Choose an available agent.')
+        }
+        return { threadId: this.addThread(command.title, 'chat', command.agentId ?? null, command.model, null) }
       case 'promote': {
         const source = this.message(command.sourceMessageId)
         // Two devices may accept the same suggestion under different command IDs.
@@ -701,7 +713,7 @@ function parse(input: unknown): Command {
       }
       return { id: id('id'), type, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
-      return { id: id('id'), type, title: filled('title', 200).trim(), model: model() }
+      return { id: id('id'), type, title: filled('title', 200).trim(), model: model(), agentId: fields.agentId === undefined ? undefined : id('agentId') }
     case 'setTool':
       if (typeof fields.enabled !== 'boolean' || typeof fields.version !== 'number' || !Number.isSafeInteger(fields.version) ||
           typeof fields.tool !== 'string' || !Object.hasOwn(agentTools, fields.tool)) throw new CommandError(400, 'Invalid tool setting')

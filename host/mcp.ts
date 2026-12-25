@@ -6,7 +6,7 @@ import { FileError } from './files.ts'
 
 /** One agent, one server command, one tool. `env` can hold secrets and never leaves the host. */
 type Grant = {
-  paired: boolean; id: string; agent: string; label: string; tool: string
+  automatic: boolean; paired: boolean; id: string; agent: string; label: string; tool: string
   command: string; args: string[]; env: Record<string, string>
   example: Record<string, unknown>
 }
@@ -27,12 +27,12 @@ function parse(source: string): Grant[] {
   try { file = JSON.parse(source) } catch { throw invalid('It isn’t valid JSON.') }
   if (!record(file) || Object.keys(file).join() !== 'tools' || !Array.isArray(file.tools)) throw invalid('It needs one "tools" list.')
   const grants = file.tools.map((entry: unknown, index): Grant => {
-    const { paired = false, id, agent, label, tool, command, args = [], env = {}, example = {}, ...unknown } = record(entry) ? entry : {}
-    if (typeof paired !== 'boolean' || !text(id) || !text(agent) || !text(label) || !text(tool) || !text(command) || !isAbsolute(command)
+    const { automatic = false, paired = false, id, agent, label, tool, command, args = [], env = {}, example = {}, ...unknown } = record(entry) ? entry : {}
+    if (typeof automatic !== 'boolean' || typeof paired !== 'boolean' || !text(id) || !text(agent) || !text(label) || !text(tool) || !text(command) || !isAbsolute(command)
       || !Array.isArray(args) || !args.every(arg => typeof arg === 'string')
       || !record(env) || !Object.values(env).every(value => typeof value === 'string')
       || !record(example) || Object.keys(unknown).length) throw invalid(`Tool ${index + 1} has a missing or unknown setting.`)
-    return { paired, id, agent, label, tool, command, args, env: env as Grant['env'], example }
+    return { automatic, paired, id, agent, label, tool, command, args, env: env as Grant['env'], example }
   })
   if (new Set(grants.map(({ id }) => id)).size !== grants.length) throw invalid('Each tool needs its own id.')
   return grants
@@ -59,13 +59,13 @@ async function grants(directory: string, agent: string, remote: boolean): Promis
 
 /** What the sheet may show. Commands, arguments and environment stay on the host. */
 export async function mcpTools(directory: string, agent: string, remote = false) {
-  return (await grants(directory, agent, remote)).map(({ id, label, tool, example }) => ({ id, label, tool, example }))
+  return (await grants(directory, agent, remote)).map(({ id, label, tool, example, automatic }) => ({ id, label, tool, example, ...(automatic ? { automatic } : {}) }))
 }
 
 /** Starts the granted server, makes one call and stops it. Failures are never retried. */
-export async function callMcpTool(directory: string, agent: string, id: unknown, args: unknown, signal: AbortSignal, remote = false): Promise<string> {
+export async function callMcpTool(directory: string, agent: string, id: unknown, args: unknown, signal: AbortSignal, remote = false, automatic = false): Promise<string> {
   const grant = (await grants(directory, agent, remote)).find(grant => grant.id === id)
-  if (!grant) throw new FileError(403, 'This agent doesn’t have that tool.')
+  if (!grant || (automatic && !grant.automatic)) throw new FileError(403, 'This agent doesn’t have that tool.')
   if (!record(args)) throw new FileError(400, 'Arguments must be a JSON object.')
   if (JSON.stringify(args).length > MAX_ARGS) throw new FileError(413, 'These arguments are too long.')
   if (calling) throw new FileError(409, 'Another tool is still running. Try again when it finishes.')

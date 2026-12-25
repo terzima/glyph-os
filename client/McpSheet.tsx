@@ -4,7 +4,7 @@ import { libraryTools } from '../contracts'
 import { growingInput } from './platform'
 import { Button, Sheet, Txt, useColors } from './ui'
 
-type Tool = { id: string; label: string; tool: string; example: Record<string, unknown> }
+type Tool = { automatic?: boolean; id: string; label: string; tool: string; example: Record<string, unknown> }
 type Props = {
   narrow: boolean
   agentName: string
@@ -94,7 +94,7 @@ export function McpSheet({ narrow, agentName, allowed, revising, onLibrary, onSe
         <Button label="Manage agent tools" testID="builtin-settings" kind="soft" disabled={running} onPress={onSettings} />
       </View> : null}
       <Txt weight="600">MCP tools (optional)</Txt>
-      <Txt tone="muted">Runs once on your Mac when you press Run. You check the result before it goes into your draft. Nothing is sent to a model.</Txt>
+      <Txt tone="muted">Manual runs stay local until you share the result. Automatic tools can send results to your chat model when enabled for this agent.</Txt>
       {!tools && !note ? <Txt role="status">Loading…</Txt> : null}
       {tools && !tools.length ? <Txt testID="mcp-empty">No MCP tools are set up for {agentName}. To add some, edit mcp.json in Glyph’s data folder on the host Mac.</Txt> : null}
       {result === null ? <>
@@ -104,6 +104,7 @@ export function McpSheet({ narrow, agentName, allowed, revising, onLibrary, onSe
         </View> : null}
         {tool ? <>
           <Txt weight="600">{tool.label}</Txt>
+          <Txt tone="muted">{tool.automatic && allowed?.includes('automaticMcp') ? 'Automatic access enabled' : 'Manual only'}</Txt>
           <Txt size={12.5} tone="muted">{tool.tool} · arguments as JSON</Txt>
           <TextInput testID="mcp-args" aria-label="Arguments as JSON" multiline value={args} onChangeText={setArgs} editable={!running}
             autoCapitalize="none" autoCorrect={false} spellCheck={false} style={[box, { minHeight: 80 }]} />

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Pressable, ScrollView, View } from 'react-native'
-import type { Thread } from '../contracts'
+import { modelLabel, providerFor, type Thread } from '../contracts'
 import { draftText, type ClientState } from './connection'
 import { Avatar, Button, currentPage, Logo, Txt, useColors } from './ui'
 
@@ -55,6 +55,14 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
       <Lead>{agent ? <Avatar emoji={agent.avatar} index={index} size={28} /> : null}</Lead>)
   }
 
+  const chat = (thread: Thread) => {
+    const index = agents.findIndex(({ id }) => id === thread.agentId)
+    const agent = agents[index]
+    const model = modelLabel(thread.model) + (providerFor(thread.model) ? '' : ' · simulated')
+    return row(thread, thread.title, `chat-${thread.id}`, agent ? `Chat with ${agent.name}` : model, <Lead>{agent ? <Avatar emoji={agent.avatar} index={index} size={28} />
+      : <View style={{ width: 20, height: 17, borderWidth: 1.7, borderColor: colors.muted, borderRadius: 7, borderBottomLeftRadius: 1 }} />}</Lead>)
+  }
+
   const section = (title: string, rows: ReactNode[]) => rows.length > 0 && (
     <View style={{ marginTop: 20, gap: 2 }}>
       <Txt role="heading" size={12} weight="600" tone="muted" style={{ paddingHorizontal: 10, marginBottom: 4 }}>{title}</Txt>
@@ -78,7 +86,7 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
           })}
         </View>
         {section('Projects', projects.map(project))}
-        {section('Chats', chats.map((thread) => row(thread, thread.title, `chat-${thread.id}`, thread.model, <Lead><View style={{ width: 20, height: 17, borderWidth: 1.7, borderColor: colors.muted, borderRadius: 7, borderBottomLeftRadius: 1 }} /></Lead>)))}
+        {section('Chats', chats.map(chat))}
         {archived.length ? (
           <View style={{ marginTop: 20, gap: 2 }}>
             <Pressable role="button" aria-expanded={showArchived} testID="toggle-archived" onPress={() => setShowArchived(!showArchived)}

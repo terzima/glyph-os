@@ -58,7 +58,7 @@ else {
   const action: ToolRequest = { tool: 'cut', library: id, files: files.map(({ name, revision }) => ({ name, revision: revision! })) }
   return {
     runtime, action, folder, temporary,
-    calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+    calls: () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [],
     async send(action: ToolRequest, model: Model = 'Codex · ChatGPT') {
       runtime.launch('run', { action, model, prompt: 'Cut this', agent: null, messages: [] })
       let evidence: Evidence | null

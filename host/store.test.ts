@@ -509,3 +509,13 @@ test('finishing waits for active work and rejects what another device has not se
   assert.throws(() => c.store.execute({ ...reopen, id: id() }), /another device/)
   assert.equal(workOf(c, threadId)?.archived, true)
 })
+
+test('live hosts refuse simulated sends and agent spoofing on new chats', t => {
+  const store = new Store(':memory:', new FakeProvider(':memory:'), Date.now, undefined, false)
+  t.after(() => store.close())
+  const create = { type: 'create', title: 'Fresh chat', model: 'codex/test' }
+  assert.throws(() => store.execute({ ...create, id: id(), model }), /connected model/)
+  assert.throws(() => store.execute({ ...create, id: id(), agentId: 'missing' }), /available agent/)
+  assert.throws(() => store.execute({ type: 'send', id: id(), threadId: 'dm-lola', text: 'hello', model }), /connected model/)
+  assert.equal(store.snapshot().messages.length, 0)
+})

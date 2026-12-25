@@ -146,3 +146,32 @@ test('an unsafe or mistyped settings file grants nothing', async t => {
   symlinkSync(file + '.real', file)
   await refused()
 })
+
+test('automatic lookups require both grants, honor revocation and sum usage', async t => {
+  const { folder, grant, save, lines } = setup(t)
+  const { runAutomatic } = await import('./automatic.ts')
+  const { Library } = await import('./library.ts')
+  const library = new Library(folder, false)
+  const lookup = 'GLYPH_TOOL\n' + JSON.stringify({ id: 'mcp/day', args: { day: 'Friday' } })
+  const run = (remote: boolean, grants: string[], revoke = false) =>
+    runAutomatic(folder, library, { agent: 'doug', remote }, grants, signal, () => {}, async (prompt, round) => {
+      assert.ok(!prompt.includes(SECRET))
+      if (round) assert.match(prompt, /Events on Friday/)
+      if (revoke) save(grant('day'))
+      return { text: !prompt.includes('mcp/day') ? 'No access' : round ? 'Found Friday' : lookup, inputTokens: 7, apiUsd: 0.01 }
+    })
+  const allow = ['automaticMcp']
+  save(grant('day'))
+  assert.equal((await run(false, allow)).text, 'No access')
+  save(grant('day', { automatic: true }))
+  assert.equal((await run(false, [])).text, 'No access')
+  assert.equal((await run(true, allow)).text, 'No access')
+  await assert.rejects(run(false, allow, true), { status: 403 })
+  assert.equal(lines().length, 0)
+  save(grant('day', { automatic: true, paired: true }))
+  const answer = await run(true, allow)
+  assert.deepEqual(answer.toolCalls, ['Read day'])
+  assert.equal(answer.inputTokens, 14)
+  assert.equal(answer.apiUsd, 0.02)
+  assert.equal(lines().filter(entry => entry.call).length, 1)
+})

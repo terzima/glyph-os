@@ -13,7 +13,7 @@ import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
+import { libraryTools, canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Agent, type Message, type Model, type Thread } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -103,7 +103,7 @@ function Connected(props: WorkspaceProps) {
 }
 
 /** Which views are open on this device. Closing one never changes the work itself. */
-type Layout = { tabs: string[]; active: string | null; dm: string | null }
+type Layout = { tabs: string[]; active: string | null; dm: string | null; /** Agent chosen for the unsent new chat. */ agent: string | null }
 type OpenSheet =
   | { kind: 'mcp' }
   | { kind: 'finish' }
@@ -122,16 +122,16 @@ function readLayout(): Layout {
   try {
     const saved = JSON.parse(store.get(LAYOUT) ?? '') as Partial<Layout>
     const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((id) => typeof id === 'string') : []
-    return { tabs, active: saved.active ?? null, dm: saved.dm ?? null }
+    return { tabs, active: saved.active ?? null, dm: saved.dm ?? null, agent: saved.agent ?? null }
   } catch {
-    return { tabs: [], active: null, dm: null }
+    return { tabs: [], active: null, dm: null, agent: null }
   }
 }
 
 function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps & { state: ClientState }) {
   const colors = useColors()
   const narrow = useWindowDimensions().width < NARROW
-  const { agents, threads, messages } = state.snapshot!
+  const { agents, threads, messages, fixture } = state.snapshot!
   const [brand, setBrand] = useState(() => store.get('glyph.brand') || 'Glyph')
   const [layout, setLayout] = useState(readLayout)
   // Phones open to the list. A desktop window that becomes narrow stays in its conversation.
@@ -142,6 +142,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const [actions, setActions] = useState<Record<string, ToolRequest | undefined>>({})
   const [pinned, setPinned] = useState<Record<string, string | undefined>>({})
   const [chosenModels, setChosenModels] = useState<Record<string, Model>>({})
+  /** Last model picked in a new chat. Offered in the next one. */
+  const [lastModel, setLastModel] = useState<Model>()
   const activeRef = useRef(layout.active)
   activeRef.current = layout.active
 
@@ -155,12 +157,22 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const key = thread?.id ?? NEW_CHAT
   const tabs = layout.tabs.flatMap((id) => threads.find((candidate) => candidate.id === id) ?? [])
 
-  const agentIndex = agents.findIndex((agent) => agent.id === thread?.agentId)
+  const agentIndex = agents.findIndex((agent) => agent.id === (isNew ? layout.agent : thread?.agentId))
   const agent = agents[agentIndex]
+  const title = thread?.kind === 'dm' ? agent?.name ?? thread.title : thread?.title ?? 'New chat'
   const threadMessages = messages.filter((message) => message.threadId === key)
   const running = threadMessages.filter(({ status }) => status === 'queued' || status === 'running').at(-1)
   const stopping = state.outbox.some(({ command }) => command.type === 'cancel' && command.messageId === running?.id)
-  const model = chosenModels[key] ?? (!threadMessages.length ? agent?.profile?.defaultModel : undefined) ?? thread?.model ?? models[0]!
+  // Simulated models run only in a test workspace. Elsewhere an old simulated chat has no model until the owner picks one.
+  const usable = (value?: Model) => value && (fixture || providerFor(value)) ? value : undefined
+  const model = usable(chosenModels[key]) ?? (!threadMessages.length ? usable(agent?.profile?.defaultModel) : undefined)
+    ?? usable(thread ? thread.model : lastModel) ?? (fixture && isNew ? models[0] : undefined)
+  const provider = model && providerFor(model)
+  const paseo = Boolean(model && viaPaseo(model))
+  const coordinates = Boolean(model && canCoordinate(model))
+  const legacy = !model && threadMessages.some(m => m.role === 'assistant' && !providerFor(m.model))
+  // The host builds the prompt from the created chat, so a new chat needs its agent's memory and tools here too.
+  const context: Thread | undefined = thread ?? (agent && model ? { id: NEW_CHAT, title, kind: 'chat', agentId: agent.id, model } : undefined)
 
   const consult = consults[key]
   const choosePeer = (value?: Consultation) => setConsults(now => ({...now, [key]: value}))
@@ -175,14 +187,15 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const fact = facts[key]
   const attach = (value?: MemoryRef) => setFacts(now => ({...now,[key]:value && {id:value.id,version:value.version}}))
   const memories = state.snapshot!.memories
-  const included = contextMemory(memories, thread, fact)
+  const included = contextMemory(memories, context, fact)
   const scope = JSON.stringify([model, thread?.work?.version, agent?.toolVersion])
   const keep = pinned[key] === scope
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
-  const webSearch = !action && !consult && canSearch(agent, model)
+  const automatic = agent?.tools?.some(id => id === 'inventory' || id === 'automaticMcp')
+  const webSearch = Boolean(model && !action && !consult && canSearch(agent, model))
   const promptFor = (history: HistoryMode = 'provider') =>
-    livePrompt(model, draftText(state, key), agent, thread, threadMessages, history, included, state.snapshot!.approvals, webSearch)
+    !model ? '' : livePrompt(model, draftText(state, key), agent, context, threadMessages, history, included, state.snapshot!.approvals, webSearch)
   const select = (value?: ToolRequest) => {
     pin()
     setActions(now => ({ ...now, [key]: value }))
@@ -208,7 +221,16 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
       : { ...now, active: threadId, tabs: now.tabs.includes(threadId) ? now.tabs : [...now.tabs, threadId] })
     setShowList(false)
   }
+  const resetNew = () => {
+    setLastModel(now => chosenModels[NEW_CHAT] ?? now)
+    setChosenModels(({ [NEW_CHAT]: _, ...rest }) => rest)
+    setConsults(now => ({ ...now, [NEW_CHAT]: undefined }))
+    setLayout(now => ({ ...now, agent: null }))
+  }
   const openNew = () => {
+    // An unsent draft keeps the agent it was written for.
+    const unsent = draftText(client.getState(), NEW_CHAT).trim() || state.outbox.some(({ command }) => command.type === 'create')
+    if (layout.active !== NEW_CHAT && !unsent) resetNew()
     setLayout((now) => ({ ...now, active: NEW_CHAT }))
     setShowList(false)
   }
@@ -216,24 +238,37 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     ...now, tabs: now.tabs.filter((tab) => tab !== id), active: now.active === id ? null : now.active,
   }))
 
+  const pickAgent = (next?: Agent) => {
+    setLayout(now => ({ ...now, agent: next?.id ?? null }))
+    if (consult && (!next || next.id === consult.agentId)) choosePeer()
+    const library = Object.keys(libraryTools)
+    const allowed = next ? next.tools ?? [] : library
+    if (action && !(action.tool === 'auto' ? library.some(id => allowed.includes(id)) : allowed.includes(action.tool))) {
+      select()
+      setFailure(`${next?.name} can’t use the attached files, so they were removed.`)
+    }
+  }
+
   const send = async (confirmedPrompt?: string, history: HistoryMode = 'provider') => {
-    if (providerFor(model) && !confirmedPrompt) {
+    if (!model) return setSheet({ kind: 'model' })
+    if (provider && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
       confirmedPrompt = promptFor(history)
     }
-    if (fact && !providerFor(model)) return setFailure('Select a live model to use a fact.')
+    if (fact && !provider) return setFailure('Select a live model to use a fact.')
     if (fact && !included.some(m => m.kind === 'fact')) return setFailure('That fact changed. Remove it and choose again.')
-    if (consult && (!canCoordinate(model) || viaPaseo(consult.model) !== viaPaseo(model) || action || !peer || (peer.profile?.version ?? '') !== consult.version)) {
+    if (consult && (!coordinates || viaPaseo(consult.model) !== paseo || action || !peer || (peer.profile?.version ?? '') !== consult.version)) {
       return setFailure('Consult a specialist in a Claude or Codex chat without files. Check the selected engine and specialist.')
     }
-    if (action?.visuals && (viaPaseo(model) || providerFor(model) !== 'codex')) return setFailure('Turn off frame sharing or choose direct Codex.')
-    if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
+    if (action?.visuals && (paseo || provider !== 'codex')) return setFailure('Turn off frame sharing or choose direct Codex.')
+    if (action && !provider) return setFailure('Select a live model to use Library files.')
     if (consult) choosePeer()
     if (fact) attach()
     if (action && !keep) select()
     try {
       if (thread) return await client.send(thread.id, model, confirmedPrompt, history, action, fact, consult)
-      const receipt = await client.startChat(model, confirmedPrompt, action)
+      const receipt = await client.startChat(model, confirmedPrompt, action, agent?.id, consult)
+      if (receipt?.threadId) resetNew()
       // Stay put if the person has moved on. The chat is in the list either way.
       if (receipt?.threadId && activeRef.current === NEW_CHAT) open(receipt.threadId)
     } catch (error) {
@@ -265,8 +300,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const projectFor = (message: Message) =>
     thread?.kind === 'project' ? undefined : threads.find((candidate) => candidate.sourceMessageId === message.id)?.id
 
-  const title = thread?.kind === 'dm' ? agent?.name ?? thread.title : thread?.title ?? 'New chat'
-  const subtitle = thread?.kind === 'dm' ? agent?.role : thread?.kind === 'project' ? `Project${agent ? ` with ${agent.name}` : ''}` : 'No agent'
+  const subtitle = thread?.kind === 'dm' ? agent?.role : thread?.kind === 'project' ? `Project${agent ? ` with ${agent.name}` : ''}` : agent ? `Chat with ${agent.name}, separate from direct messages` : 'No agent'
   const replier = agent?.name ?? 'Glyph'
   const status = stopping ? 'Stopping…' : running ? `${replier} is replying…` : pending.length ? 'Sending…' : ''
   const reviewIssue = sheet?.kind !== 'review' ? null
@@ -327,7 +361,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {thread && thread.kind !== 'project' && sent.length ? (
             <Button label={narrow ? '+ Project' : 'Start project'} testID="start-project" onPress={() => setSheet({ kind: 'promote' })} />
           ) : null}
-          <Button label={providerFor(model) ? 'Live' : 'Simulated'} testID={providerFor(model) ? 'live-label' : 'simulated-label'}
+          <Button label={!model ? 'Choose model' : provider ? 'Live' : 'Simulated'} testID={!model ? 'choose-model' : provider ? 'live-label' : 'simulated-label'}
             onPress={() => setSheet({ kind: 'model' })} kind="soft" tone="accent" style={{ minHeight: 34, borderRadius: 18 }} />
         </View>
 
@@ -339,7 +373,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
 
         <Messages
           key={`messages-${key}`} messages={threadMessages} pending={pending} agent={agent} offline={state.status !== 'live'}
-          empty={<Empty title={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'What’s on your mind?'}>{thread ? null : 'Pick a model below and start typing. No agent or project needed.'}</Empty>}
+          empty={thread ? <Empty title={`Message ${agent?.name ?? 'Glyph'}`} />
+            : <Empty title="What’s on your mind?" picker={<AgentPicker agents={agents} selected={agent} onPick={pickAgent} />}>
+              {agent ? `Starts a new chat with ${agent.name}. Your direct messages stay separate.` : 'Pick a model below and start typing. An agent is optional.'}
+            </Empty>}
           onReveal={reveal} onReview={artifact => void play(artifact)}
           projectFor={projectFor} onOpenProject={open} onCancel={cancel}
         />
@@ -354,24 +391,28 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 14 }}>
           {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
           {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
-          {agent && !thread?.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
+          {agent && thread && !thread.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
+          {automatic && provider && !action && !consult && <Txt size={12} tone="muted">Auto tools on</Txt>}
           {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
-            agent && canCoordinate(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
+            agent && coordinates && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
           {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
           {fact && <Button label="Remove fact" testID="remove-fact" onPress={() => attach()} />}
           <Button testID="open-library"  label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' + (action.references?.length ? ' · ' + action.references.length + ' ref' : '') : 'Library'}
             kind={action ? 'soft' : 'plain'} onPress={() => setSheet({ kind: 'library' })} />
-          {action?.tool === 'cut' && (action.visuals || (providerFor(model) === 'codex' && !viaPaseo(model))) ?
+          {action?.tool === 'cut' && (action.visuals || (provider === 'codex' && !paseo)) ?
             <Button testID="share-frames" label={action.visuals ? 'Sharing frames · Turn off' : 'Share sample frames with Codex'}
               kind={action.visuals ? 'soft' : 'plain'} onPress={() => select({...action, visuals: action.visuals ? undefined : true})} /> : null}
           {thread && action?.tool === 'auto' && <Button testID="keep-files" label={keep ? 'Attached each turn · Unpin' : 'Keep in this chat'}
             kind={keep ? 'soft' : 'plain'} onPress={() => pin(keep ? undefined : scope)} />}
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
-          {providerFor(model) ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
+          {model && provider ? <Button testID="context" label="Context" tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
               prompt: promptFor() })} /> : null}
         </View>
+        {legacy && !thread?.work?.archived ? <Txt role="status" testID="legacy-chat" size={13} tone="muted" style={{ paddingHorizontal: 18, paddingVertical: 6 }}>
+          Earlier replies here were simulated. Choose a model to continue. Those replies stay in this chat but are not sent to it.
+        </Txt> : null}
         {thread?.work?.archived ? (
           <View testID="archived-bar" style={{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:18,paddingBottom:14}}>
             <Txt tone="muted" style={{flex:1}}>Archived. History, files and approvals are kept.</Txt>
@@ -383,7 +424,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
             const draft = draftText(client.getState(), key)
             client.setDraft(key, draft + (draft && !/\s$/.test(draft) ? ' ' : '') + words)
           }} text={draftText(state, key)} model={model} status={status}
-          placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : 'Start a new chat'}
+          placeholder={thread ? `Message ${agent?.name ?? 'Glyph'}` : agent ? `Start a new chat with ${agent.name}` : 'Start a new chat'}
           busy={Boolean(running) || sends.length > 0 || creating.length > 0}
           enterSends={!narrow} autoFocus={isNew && !showList}
           onChange={(text) => client.setDraft(key, text)} onSend={() => void send()} onStop={running ? () => cancel(running) : undefined}
@@ -391,7 +432,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         />}
       </View>
 
-      {sheet?.kind === 'mcp' && agent && <McpSheet key={key} narrow={narrow} agentName={agent.name} onClose={closeSheet}
+      {sheet?.kind === 'mcp' && agent && thread && <McpSheet key={key} narrow={narrow} agentName={agent.name} onClose={closeSheet}
         allowed={agent.tools} revising={action?.baseline ? action.tool : undefined}
         onLibrary={tool => setSheet({ kind: 'library', tool })} onSettings={() => setSheet({ kind: 'avatar', agentId: agent.id, fromSettings: false, section: 'tools' })}
         load={() => client.mcpTools(key)} call={(id,args,signal) => client.callMcp(key,id,args,signal)} onInsert={insert} />}
@@ -399,9 +440,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         <FinishSheet key={key} narrow={narrow} onClose={closeSheet} thread={thread} messages={threadMessages}
           busy={Boolean(running) || sends.length > 0} onSubmit={action => client.submit(action)} />
       )}
-      {sheet?.kind === 'consult' && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
+      {sheet?.kind === 'consult' && model && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
         <Txt>Two calls. The specialist gets their profile and the question below. Leave it blank to share your entire next message. {agent?.name} reviews their answer. No files or additional delegation.</Txt>
-        {viaPaseo(model) && <Txt tone="muted">Both calls use Paseo and its account and history settings. Choose a specialist below. Direct model preferences apply only in Direct chats.</Txt>}
+        {paseo && <Txt tone="muted">Both calls use Paseo and its account and history settings. Choose a specialist below. Direct model preferences apply only in Direct chats.</Txt>}
         <TextInput testID="consult-question" aria-label="Specialist question" multiline value={sheet.brief ?? ''}
           placeholder="Optional separate question" placeholderTextColor={colors.muted}
           onChangeText={brief => setSheet({...sheet,brief})}
@@ -409,8 +450,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         {(sheet.brief?.length ?? 0) > 16000 && <Txt role="alert">Keep the question under 16,001 characters.</Txt>}
         {agents.filter(a => a.id !== agent?.id && !a.profile?.error).map(a => {
           const dm = threads.find(t => t.kind === 'dm' && t.agentId === a.id)
-          const preferred = viaPaseo(model) ? undefined : a.profile?.consultModel
-          const selected = preferred ?? (dm && canCoordinate(dm.model) && viaPaseo(dm.model) === viaPaseo(model) ? dm.model : model)
+          const preferred = paseo ? undefined : a.profile?.consultModel
+          const selected = preferred ?? (dm && canCoordinate(dm.model) && viaPaseo(dm.model) === paseo ? dm.model : model)
           return <Button key={a.id} disabled={(sheet.brief?.length ?? 0) > 16000} testID={'consult-' + a.id} label={a.name + ' · ' + selected}
             onPress={() => { choosePeer({brief:sheet.brief?.trim() || undefined, agentId:a.id, version:a.profile?.version ?? '', model:selected}); closeSheet() }} />
         })}
@@ -487,7 +528,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                     onPress={() => setSheet({ ...sheet, history, prompt: promptFor(history) })} />)}
               </View>
               <Txt size={13} tone="muted">{sheet.history === 'all' ? 'Shares recent live turns from other connections with this one. ' : ''}Up to six exchanges. Agent instructions, active decisions, preferences and the project brief stay included.</Txt>
-              {viaPaseo(sheet.model) && <Txt size={13} tone="muted" testID="paseo-context">{sheet.history !== 'provider' || action || consult || fact
+              {viaPaseo(sheet.model) && <Txt size={13} tone="muted" testID="paseo-context">{sheet.history !== 'provider' || action || consult || fact || automatic
                 ? 'This request starts a separate Paseo session.'
                 : 'If this context still matches, Glyph continues the same Paseo session and sends only your new message. Otherwise, or after the host restarts, it sends everything below to a new session. None always starts separately.'}</Txt>}
             </View>
@@ -511,11 +552,30 @@ function Tab({ id, title, selected, onPress, onClose }: { id: string; title: str
   )
 }
 
-function Empty({ title, children }: { title: string; children: ReactNode }) {
+function Empty({ title, picker, children }: { title: string; picker?: ReactNode; children?: ReactNode }) {
   return (
     <View style={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
       <Txt role="heading" size={28} style={{ fontFamily: 'Georgia', textAlign: 'center' }}>{title}</Txt>
       {children ? <Txt tone="muted" style={{ textAlign: 'center' }}>{children}</Txt> : null}
+      {picker}
+    </View>
+  )
+}
+
+/** Choosing an agent only sets up the chat. Nothing is created until the first message. */
+function AgentPicker({ agents, selected, onPick }: { agents: Agent[]; selected?: Agent; onPick(agent?: Agent): void }) {
+  const colors = useColors()
+  const option = (id: string, label: string, checked: boolean, press: () => void, avatar?: ReactNode) => (
+    <Pressable key={id} role="radio" aria-checked={checked} aria-label={label} testID={`new-chat-agent-${id}`} onPress={press}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, maxWidth: '100%', paddingHorizontal: 13, borderRadius: 22, borderWidth: 1, borderColor: checked ? colors.accent : colors.line, backgroundColor: checked ? colors.soft : 'transparent', outlineColor: colors.accent }}>
+      {avatar}
+      <Txt numberOfLines={1} weight="500" style={{ flexShrink: 1 }}>{label}</Txt>
+    </Pressable>
+  )
+  return (
+    <View role="radiogroup" aria-label="Agent for this chat" testID="new-chat-agents" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 12 }}>
+      {option('none', 'No agent', !selected, () => onPick())}
+      {agents.map((agent, index) => option(agent.id, agent.name, agent.id === selected?.id, () => onPick(agent), <Avatar emoji={agent.avatar} index={index} size={26} />))}
     </View>
   )
 }

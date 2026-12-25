@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Platform, Pressable, TextInput, View, type TextInputProps } from 'react-native'
-import { agentTools, modelLabel } from '../contracts'
+import { agentTools, modelLabel, providerFor } from '../contracts'
 import type { Agent, AgentSkill, Command, Model } from '../contracts'
 import type { GlyphClient } from './connection'
 import { ModelSheet } from './sheets'
@@ -198,6 +198,7 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
       {section === 'tools' ? <View style={{ gap: 12 }}>
         <Txt weight="600">Agent permissions</Txt>
         <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations. Provider software may have its own file access.</Txt>
+        <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off both automatic options to resume web search and session reuse.</Txt>
         {Object.entries(agentTools).map(([id, { label }]) => {
           const enabled = agent.tools?.includes(id)
           return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -268,7 +269,7 @@ function ModelPreference({ name, model, busy, onChange, onChoose }: {
   name: ModelKey; model?: Model; busy: boolean; onChange(patch: Partial<Form>): void; onChoose(key: ModelKey): void
 }) {
   const { label, detail } = PREFERENCES[name]
-  const value = model ? modelLabel(model) : 'Not set'
+  const value = model ? modelLabel(model) + (providerFor(model) ? '' : ' · simulated') : 'Not set'
   return (
     <Labeled label={label}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

@@ -2,6 +2,7 @@ import { PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
 import { FileError } from './files.ts'
 import { SpeechError } from './transcribe.ts'
+import { runAutomatic } from './automatic.ts'
 import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -40,12 +41,15 @@ const framePrompt = (frames: Frame[]) => [
 export class Runtime implements Provider {
   private sessions = new PaseoSessions()
   private library: Library
-  private demo: FakeProvider
+  private demo?: FakeProvider
   private enabled: boolean
   private turns = new Map<string, { controller: AbortController; evidence: Evidence }>()
 
-  constructor(directory: string) {
-    this.demo = new FakeProvider(join(directory, 'fake-provider.sqlite'))
+  private directory: string
+
+  constructor(directory: string, fixture = false) {
+    this.directory = directory
+    if (fixture) this.demo = new FakeProvider(join(directory, 'fake-provider.sqlite'))
     this.enabled = personal(directory)
     this.library = new Library(directory, this.enabled)
   }
@@ -53,7 +57,10 @@ export class Runtime implements Provider {
   launch(id: string, input: RunInput) {
     const session = input.threadId && this.enabled ? this.sessions.take(input.threadId, input.continuation) : undefined
     const provider = providerFor(input.model)
-    if (!provider) return this.demo.launch(id, input)
+    if (!provider) {
+      if (!this.demo) throw new Error('Choose a connected model.')
+      return this.demo.launch(id, input)
+    }
     const turn = { controller: new AbortController(), evidence: { state: 'running', text: '' } as Evidence }
     this.turns.set(id, turn)
     if (!this.enabled || !input.prompt) {
@@ -66,13 +73,13 @@ export class Runtime implements Provider {
       return
     }
     const progress = (text: string) => { turn.evidence = { state: 'running', text } }
-    const ask = async (extra = '', frames: Frame[] = []) => {
+    const ask = async (extra = '', frames: Frame[] = [], round = 0) => {
       const prompt = [input.prompt!, extra, frames.length ? framePrompt(frames) : ''].filter(Boolean).join('\n\n')
       const model = modelId(input.model)
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
       progress('Connecting to Paseo…')
-      return runPaseo(id, provider, model, prompt, turn.controller.signal, progress, session, !input.action)
+      return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic)
     }
     const consult = async (peer: NonNullable<RunInput['specialist']>) => {
       progress('Consulting ' + peer.name + '…')
@@ -103,9 +110,15 @@ export class Runtime implements Provider {
       return {...answer, advice:evidence}
     }
     const reply: Promise<TurnResult & {text:string}> = input.specialist ? consult(input.specialist) : input.action
-      ? runTool(this.library, input.action, turn.controller.signal, progress, ask, input.grants) : ask()
+      ? runTool(this.library, input.action, turn.controller.signal, progress, ask, input.grants)
+      : input.automatic ? runAutomatic(this.directory, this.library, input.automatic, input.grants ?? [], turn.controller.signal,
+        progress, async (extra, round) => {
+          const result = await ask(extra, [], round)
+          if (provider === 'codex') result.apiUsd ??= codexEstimate(modelId(input.model), result)
+          return result
+        }) : ask()
     void reply.then(({ text, ...result }) => {
-      if (!input.specialist && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
+      if (!input.specialist && !input.automatic && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
       turn.evidence = { state: 'completed', text, result }
     }, error => {
       turn.evidence = { state: 'failed', error: error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.' }
@@ -114,7 +127,7 @@ export class Runtime implements Provider {
 
   lookup(id: string) {
     const turn = this.turns.get(id)
-    if (!turn) return this.demo.lookup(id)
+    if (!turn) return this.demo?.lookup(id) ?? null
     if (turn.evidence.state !== 'running') this.turns.delete(id)
     return turn.evidence
   }
@@ -122,12 +135,12 @@ export class Runtime implements Provider {
   cancel(id: string) {
     this.turns.get(id)?.controller.abort()
     this.turns.delete(id)
-    this.demo.cancel(id)
+    this.demo?.cancel(id)
   }
 
   close() {
     for (const turn of this.turns.values()) turn.controller.abort()
     this.sessions.close()
-    this.demo.close()
+    this.demo?.close()
   }
 }

@@ -94,7 +94,7 @@ function Connections({ client, onPick, model, consult }: { client: GlyphClient; 
   </View>
 }
 
-type PaseoStatus = 'checking' | 'ready' | 'unavailable' | 'unknown'
+type PaseoStatus = 'checking' | 'ready' | 'starting' | 'unavailable' | 'unknown'
 
 function EngineOption({ label, detail, selected, current, testID, onPress }: { label: string; detail: string; selected: boolean; current: boolean; testID: string; onPress(): void }) {
   const colors = useColors()
@@ -128,14 +128,15 @@ function PaseoModels({ client, model, status, onRetry, onPick }: { client: Glyph
   return <View style={{ gap: 10 }}>
     <View testID="paseo-status" style={{ gap: 6, padding: 12, borderRadius: 12, backgroundColor: colors.soft }}>
       <View role="status" aria-live="polite" style={{ gap: 6 }}>
-        <Txt weight="600">{{ checking: 'Checking Paseo…', ready: 'Paseo is running', unavailable: 'Paseo is unavailable', unknown: 'Couldn’t check Paseo' }[status]}</Txt>
+        <Txt weight="600">{{ checking: 'Checking Paseo…', ready: 'Paseo is running', starting: 'Paseo is installed but hasn’t connected', unavailable: 'Paseo is unavailable', unknown: 'Couldn’t check Paseo' }[status]}</Txt>
         {status === 'ready' ? <Txt size={13} tone="muted">Glyph can reach the service on your Mac. This does not confirm that Codex or Claude is signed in there.</Txt> : null}
         {status === 'unknown' ? <Txt size={13} tone="muted">Glyph’s host didn’t answer. Check the connection to your Mac, then try again.</Txt> : null}
+        {status === 'starting' ? <Txt size={13} tone="muted">Glyph starts the service on your Mac. Wait a few seconds and try again. If it still won’t connect, restart the Glyph host on that Mac.</Txt> : null}
         {status === 'unavailable' ? <>
           <Txt size={13} tone="muted">It may not be set up or running, or this workspace may not allow it. On the Mac that runs Glyph, run this once in the Glyph OS folder, then restart the host.</Txt>
           <Txt selectable testID="paseo-setup" size={13} weight="600">npm run paseo:setup</Txt>
         </> : null}
-        {routed && (status === 'unavailable' || status === 'unknown') ? <Txt size={13} tone="accent">This choice stays on Paseo. Messages may fail until it is back. Glyph won’t switch to Direct for you.</Txt> : null}
+        {routed && (status === 'starting' || status === 'unavailable' || status === 'unknown') ? <Txt size={13} tone="accent">This choice stays on Paseo. Messages may fail until it is back. Glyph won’t switch to Direct for you.</Txt> : null}
       </View>
       <Button label={status === 'checking' ? 'Checking…' : status === 'ready' ? 'Check again' : 'Try again'} testID="paseo-retry" kind="soft" disabled={status === 'checking'}
         onPress={() => { onRetry(); load() }} style={{ alignSelf: 'flex-start', minHeight: 44 }} />
@@ -169,12 +170,13 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
   client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'
 }) {
   const consult = preference === 'consult'
+  const fixture = client.getState().snapshot?.fixture
   const routed = !consult && model !== undefined && viaPaseo(model)
   const [paseo, setPaseo] = useState(routed)
   const [status, setStatus] = useState<PaseoStatus>('checking')
   const check = () => {
     setStatus('checking')
-    void client.paseoReady().then(ready => setStatus(ready ? 'ready' : 'unavailable'), () => setStatus('unknown'))
+    void client.paseoStatus().then(({ready, managed}) => setStatus(ready ? 'ready' : managed ? 'starting' : 'unavailable'), () => setStatus('unknown'))
   }
   useEffect(() => { if (!consult) check() }, [client, consult])
   const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
@@ -196,7 +198,7 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
           <EngineOption testID="engine-direct" label="Direct" detail="Your Mac’s CLI accounts" selected={!paseo}
             current={model !== undefined && !routed && Boolean(providerFor(model))} onPress={() => setPaseo(false)} />
           <EngineOption testID="engine-paseo" label="Paseo" selected={paseo} current={routed} onPress={() => setPaseo(true)}
-            detail={{ checking: 'Checking…', ready: 'Running', unavailable: 'Unavailable', unknown: 'Couldn’t check' }[status]} />
+            detail={{ checking: 'Checking…', ready: 'Running', starting: 'Connecting…', unavailable: 'Unavailable', unknown: 'Couldn’t check' }[status]} />
         </View>
         <Txt size={13} tone="muted">Nothing changes until you choose a model below. Glyph never switches engines for you.</Txt>
         <Txt size={13} tone="muted"><Txt size={13} weight="600">Billing. </Txt>{paseo
@@ -206,7 +208,7 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
       </View>}
       {paseo ? <PaseoModels client={client} model={model} status={status} onRetry={check} onPick={onPick} />
         : <Connections client={client} model={routed ? undefined : model} onPick={onPick} consult={consult} />}
-      {consult ? null : <>
+      {consult || !fixture ? null : <>
       <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>
         {models.filter(name => !providerFor(name)).map((name, index) => <Choice key={name} label={name} detail="simulated" selected={name === model} testID={`model-${index}`} onPress={() => onPick(name)} />)}

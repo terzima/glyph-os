@@ -68,7 +68,7 @@ async function setup(t) {
   device.failure = device.picked = device.video = null
   await mkdir(web)
   await mkdir(join(device.cache, 'ImagePicker'), { recursive: true })
-  const child = spawn(process.execPath, ['host/main.ts', join(home, 'data'), web], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, ['host/main.ts', join(home, 'data'), web], { env: { ...process.env, HOME: home, GLYPH_TEST_FIXTURE: '1' }, stdio: ['ignore', 'pipe', 'inherit'] })
   const closed = once(child, 'close')
   t.after(async () => {
     child.kill()

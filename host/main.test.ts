@@ -35,7 +35,7 @@ function setup(t: TestContext) {
     rmSync(root, { recursive: true })
   })
   const run = (stderr: 'inherit' | 'ignore' | 'pipe' = 'inherit') => {
-    const child = spawn(process.execPath, [entry, data, web], { stdio: ['ignore', 'pipe', stderr] })
+    const child = spawn(process.execPath, [entry, data, web], { env: { ...process.env, GLYPH_TEST_FIXTURE: '1' }, stdio: ['ignore', 'pipe', stderr] })
     children.push(child)
     return child
   }
