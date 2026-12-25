@@ -69,14 +69,17 @@ export class Runtime implements Provider {
       const model = modelId(input.model)
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
-      return runPaseo(id, provider, model, prompt, turn.controller.signal)
+      progress('Connecting to Paseo…')
+      return runPaseo(id, provider, model, prompt, turn.controller.signal, progress)
     }
     const consult = async (peer: NonNullable<RunInput['specialist']>) => {
       progress('Consulting ' + peer.name + '…')
       const connection = providerFor(peer.model)
-      if (!connection || viaPaseo(peer.model)) throw new Error('Unavailable specialist')
+      if (!connection || connection === 'google' || viaPaseo(peer.model) !== viaPaseo(input.model)) throw new Error('Unavailable specialist')
       const signal = turn.controller.signal
-      const advice = await runChat(connection, peer.prompt, signal, modelId(peer.model))
+      const advice = viaPaseo(peer.model)
+        ? await runPaseo(id + '-specialist', connection, modelId(peer.model), peer.prompt, signal)
+        : await runChat(connection, peer.prompt, signal, modelId(peer.model))
       signal.throwIfAborted()
       progress('Reviewing ' + peer.name + '’s response…')
       const excerpt = advice.text.slice(0, 16000)

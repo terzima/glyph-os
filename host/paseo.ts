@@ -120,7 +120,7 @@ const claudeEnv = {
 
 // `id` names one attempt. Paseo refuses a second run with the same id instead of repeating it.
 export async function runPaseo(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal,
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
 ): Promise<ChatResult> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
@@ -156,6 +156,7 @@ export async function runPaseo(
     })
     creating = placed
     const workspace = await step(placed)
+    progress?.('Starting ' + (provider === 'codex' ? 'Codex' : 'Claude') + ' in Paseo…')
     const created = workspace.agents.create({
       agentId, idempotencyKey: `glyph-${id}`, title: 'Glyph OS chat', background: true, autoArchive: true,
       ...(provider === 'claude' ? { env: claudeEnv } : {}),
@@ -167,6 +168,7 @@ export async function runPaseo(
     // Observing before sending: a canceled turn also ends as "idle" with partial text, so only its event tells them apart.
     sent = true
     await step(agent.send(prompt))
+    progress?.('Waiting for ' + model + ' through Paseo…')
     const usage = await step(turn.promise)
     const { status, lastMessage } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')

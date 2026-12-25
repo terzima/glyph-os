@@ -81,7 +81,7 @@ For the Mac trial, the host rebuilds the chat prompt and compares it verbatim at
 
 An agent import copies explicitly reviewed text into a new directory. Its ID derives from the command ID and name so retrying after a crash can recognize a matching staged profile. Tool access belongs to the local database. A version check rejects delayed changes and unfinished work blocks access changes. Both DMs and projects use the thread’s agent at send time. Owner-only chats keep direct selection. Local grants cover Library actions and optional direct Codex web search. They never travel with profile files. Search is disabled for file and specialist turns.
 
-The optional Paseo adapter opens one isolated workspace per turn. The host retains the project, transcript, tool selection and usage record. The direct process guard cannot guarantee remote cancellation in a separate daemon. Never retry or switch engines implicitly.
+The optional Paseo adapter opens one isolated workspace per call. The personal host launches the separately installed service only when its setup marker exists. A consultation uses two isolated calls on the same engine with separate attempt IDs. The lead receives only the bounded advice excerpt. The host retains the project, transcript, tool selection and usage record. The direct process guard cannot guarantee remote cancellation in a separate daemon. Never retry or switch engines implicitly.
 
 A playback link grants local bearer access to one library revision for up to two hours. Keep it out of prompts and logs. Revision requests must match an artifact from this thread, including the input order. The host checks the draft, edit list and sources before model work and before rendering. A revised cut gets new files.
 

@@ -94,18 +94,89 @@ function Connections({ client, onPick, model, consult }: { client: GlyphClient; 
   </View>
 }
 
-/** With preference set, this picks an agent’s saved model. Consultations only support direct Claude and Codex. */
+type PaseoStatus = 'checking' | 'ready' | 'unavailable' | 'unknown'
+
+function EngineOption({ label, detail, selected, current, testID, onPress }: { label: string; detail: string; selected: boolean; current: boolean; testID: string; onPress(): void }) {
+  const colors = useColors()
+  return (
+    <Pressable role="radio" aria-checked={selected} aria-label={`${label}. ${detail}${current ? '. In use' : ''}`} testID={testID} onPress={onPress}
+      style={{ flex: 1, minWidth: 0, minHeight: 64, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12, borderWidth: 1.5, borderColor: selected ? colors.accent : colors.line, backgroundColor: selected ? colors.soft : 'transparent' }}>
+      <Txt weight="600">{label}{current ? <Txt size={12.5} tone="accent"> · In use</Txt> : null}</Txt>
+      <Txt size={12.5} tone="muted">{detail}</Txt>
+    </Pressable>
+  )
+}
+
+function PaseoModels({ client, model, status, onRetry, onPick }: { client: GlyphClient; model?: Model; status: PaseoStatus; onRetry(): void; onPick(model: Model): void }) {
+  const colors = useColors()
+  const saved = model && providerFor(model)
+  const start = saved === 'claude' ? 'claude' : 'codex'
+  const [provider, setProvider] = useState<'claude' | 'codex'>(start)
+  // Kept per provider so looking at the other one does not lose a typed ID.
+  const [slugs, setSlugs] = useState({ codex: '', claude: '', ...(model && saved === start ? { [start]: modelId(model) ?? '' } : {}) })
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [failed, setFailed] = useState(false)
+  const load = () => {
+    setFailed(false)
+    void client.catalog().then(setCatalog, () => setFailed(true))
+  }
+  useEffect(load, [client])
+  const slug = slugs[provider].trim()
+  const suggestions = catalog?.[provider] ?? []
+  const choose = (value: string) => setSlugs(now => ({ ...now, [provider]: value }))
+  const routed = model !== undefined && viaPaseo(model)
+  return <View style={{ gap: 10 }}>
+    <View testID="paseo-status" style={{ gap: 6, padding: 12, borderRadius: 12, backgroundColor: colors.soft }}>
+      <View role="status" aria-live="polite" style={{ gap: 6 }}>
+        <Txt weight="600">{{ checking: 'Checking Paseo…', ready: 'Paseo is running', unavailable: 'Paseo is unavailable', unknown: 'Couldn’t check Paseo' }[status]}</Txt>
+        {status === 'ready' ? <Txt size={13} tone="muted">Glyph can reach the service on your Mac. This does not confirm that Codex or Claude is signed in there.</Txt> : null}
+        {status === 'unknown' ? <Txt size={13} tone="muted">Glyph’s host didn’t answer. Check the connection to your Mac, then try again.</Txt> : null}
+        {status === 'unavailable' ? <>
+          <Txt size={13} tone="muted">It may not be set up or running, or this workspace may not allow it. On the Mac that runs Glyph, run this once in the Glyph OS folder, then restart the host.</Txt>
+          <Txt selectable testID="paseo-setup" size={13} weight="600">npm run paseo:setup</Txt>
+        </> : null}
+        {routed && (status === 'unavailable' || status === 'unknown') ? <Txt size={13} tone="accent">This choice stays on Paseo. Messages may fail until it is back. Glyph won’t switch to Direct for you.</Txt> : null}
+      </View>
+      <Button label={status === 'checking' ? 'Checking…' : status === 'ready' ? 'Check again' : 'Try again'} testID="paseo-retry" kind="soft" disabled={status === 'checking'}
+        onPress={() => { onRetry(); load() }} style={{ alignSelf: 'flex-start', minHeight: 44 }} />
+    </View>
+    <View role="radiogroup" aria-label="Paseo provider" style={{ gap: 2 }}>
+      {(['codex', 'claude'] as const).map(id => <Choice key={id} label={id === 'codex' ? 'Codex' : 'Claude'} testID={'paseo-' + id}
+        selected={provider === id} onPress={() => setProvider(id)} />)}
+    </View>
+    <View style={{ gap: 2 }}>
+      <Txt weight="600">Suggested models</Txt>
+      <Txt size={13} tone="muted">From Glyph’s Direct model list. Your Paseo account may not offer all of them.</Txt>
+    </View>
+    {suggestions.length ? <View role="radiogroup" aria-label="Suggested models" style={{ gap: 2 }}>
+      {suggestions.map(id => <Choice key={id} label={id} selected={id === slug} detail={id.includes('fable') ? 'May cost extra' : undefined}
+        testID={'paseo-choose-' + id} onPress={() => choose(id)} />)}
+    </View> : <Txt role="status" size={13} tone="muted">{failed ? 'Couldn’t load suggestions. Enter a model ID below.' : catalog ? 'No suggestions for this provider. Enter a model ID below.' : 'Loading suggestions…'}</Txt>}
+    <View style={{ gap: 6 }}>
+      <Txt weight="600">Exact model ID</Txt>
+      <TextInput testID="paseo-model" aria-label="Paseo model ID" placeholder="Pick above or enter an ID" placeholderTextColor={colors.muted}
+        autoCapitalize="none" autoCorrect={false} value={slugs[provider]} onChangeText={choose}
+        style={{ padding: 12, minHeight: 44, fontSize: 16, color: colors.ink, backgroundColor: colors.base, borderRadius: 10 }} />
+      <Txt size={13} tone="muted">Paseo needs a specific model. Provider default is available with Direct.</Txt>
+    </View>
+    <Button label="Use through Paseo" testID="apply-paseo" kind="primary" disabled={status !== 'ready' || !validModelId(slug)} style={{ minHeight: 48 }}
+      onPress={() => onPick(`paseo/${provider}/${slug}`)} />
+  </View>
+}
+
+/** With preference set, this picks an agent’s saved model. Saved consultation overrides apply to Direct chats. */
 export function ModelSheet({ client, model, onPick, messages = [], title = 'Model & usage', preference, ...sheet }: SheetProps & {
   client: GlyphClient; model?: Model; onPick(model: Model): void; messages?: Message[]; title?: string; preference?: 'default' | 'consult'
 }) {
   const consult = preference === 'consult'
   const routed = !consult && model !== undefined && viaPaseo(model)
   const [paseo, setPaseo] = useState(routed)
-  const [available, setAvailable] = useState<boolean>()
-  const [provider, setProvider] = useState<'claude' | 'codex'>(model && providerFor(model) === 'claude' ? 'claude' : 'codex')
-  const [slug, setSlug] = useState((model && modelId(model)) ?? '')
-  const colors = useColors()
-  useEffect(() => { void client.paseoReady().then(setAvailable, () => setAvailable(false)) }, [client])
+  const [status, setStatus] = useState<PaseoStatus>('checking')
+  const check = () => {
+    setStatus('checking')
+    void client.paseoReady().then(ready => setStatus(ready ? 'ready' : 'unavailable'), () => setStatus('unknown'))
+  }
+  useEffect(() => { if (!consult) check() }, [client, consult])
   const turns = messages.filter(m => m.role === 'assistant' && providerFor(m.model) && m.status === 'completed')
   const measured = turns.filter(m => m.result?.inputTokens != null && m.result.outputTokens != null)
   const tokens = measured.reduce((n, m) => n + m.result!.inputTokens! + m.result!.outputTokens!, 0)
@@ -119,26 +190,22 @@ export function ModelSheet({ client, model, onPick, messages = [], title = 'Mode
         <Txt>{measured.length ? tokens.toLocaleString() + ' tokens' : 'Tokens unknown'} · {priced.length ? '$' + estimate.toFixed(4) : 'Unknown'} API equivalent</Txt>
         <Txt size={12} tone="muted">Token counts for {measured.length}/{turns.length} replies. Estimated API prices for {priced.length}/{turns.length}. Estimates use reported costs or standard rates for the requested Codex model when the serving model is unknown. Subscription charges may differ.</Txt>
       </View> : null}
-      {!consult && (available || paseo || routed) ? <View style={{ gap: 8 }}>
+      {consult ? <Txt size={13} tone="muted">This preference applies to Direct consultations. Paseo chats use the specialist’s last Paseo chat model or the lead’s model.</Txt> : <View style={{ gap: 8 }}>
         <Txt weight="600">{preference ? 'Run through' : 'Run this conversation through'}</Txt>
-        <View style={{ flexDirection: 'row', gap: 6 }}>
-          <Button testID="engine-direct" label="Direct" kind={paseo ? 'soft' : 'primary'} onPress={() => setPaseo(false)} />
-          <Button testID="engine-paseo" label="Paseo" disabled={!available} kind={paseo ? 'primary' : 'soft'} onPress={() => setPaseo(true)} />
+        <View role="radiogroup" aria-label="Engine" style={{ flexDirection: 'row', gap: 8 }}>
+          <EngineOption testID="engine-direct" label="Direct" detail="Your Mac’s CLI accounts" selected={!paseo}
+            current={model !== undefined && !routed && Boolean(providerFor(model))} onPress={() => setPaseo(false)} />
+          <EngineOption testID="engine-paseo" label="Paseo" selected={paseo} current={routed} onPress={() => setPaseo(true)}
+            detail={{ checking: 'Checking…', ready: 'Running', unavailable: 'Unavailable', unknown: 'Couldn’t check' }[status]} />
         </View>
-        <Txt size={13} tone="muted">Choose a model below to apply. History stays within the selected connection by default.</Txt>
-      </View> : null}
-      {paseo ? <View style={{ gap: 9 }}>
-        <Txt tone="accent">{available ? 'Paseo uses its own account settings, may incur charges and keeps a copy of each request. Use a trusted local server.' : 'Paseo unavailable. Check the local service or choose a Direct model.'}</Txt>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {(['codex','claude'] as const).map(id => <Button key={id} label={liveModels[id]} testID={'paseo-' + id}
-            kind={provider === id ? 'primary' : 'soft'} onPress={() => { if (provider !== id) setSlug(''); setProvider(id) }} />)}
-        </View>
-        <TextInput testID="paseo-model" aria-label="Paseo model ID" placeholder="Exact model ID" placeholderTextColor={colors.muted}
-          autoCapitalize="none" autoCorrect={false} value={slug} onChangeText={setSlug}
-          style={{ padding: 12, color: colors.ink, backgroundColor: colors.base, borderRadius: 10 }} />
-        <Button label="Use through Paseo" testID="apply-paseo" kind="primary" disabled={!available || !validModelId(slug.trim())}
-          onPress={() => onPick(`paseo/${provider}/${slug.trim()}`)} />
-      </View> : <Connections client={client} model={model} onPick={onPick} consult={consult} />}
+        <Txt size={13} tone="muted">Nothing changes until you choose a model below. Glyph never switches engines for you.</Txt>
+        <Txt size={13} tone="muted"><Txt size={13} weight="600">Billing. </Txt>{paseo
+          ? 'Paseo uses its own account settings and may incur charges. Check them before sending.'
+          : 'Direct uses the CLI accounts signed in on your Mac. Plan limits and paid extras can apply.'}</Txt>
+        <Txt size={13} tone="muted"><Txt size={13} weight="600">History. </Txt>{paseo ? 'Paseo keeps its own copy of each request and reply. ' : ''}Your Glyph conversation stays when you switch. By default, only recent replies from the same engine and provider are sent as context.{preference ? '' : ' Use Context beside the composer to change that for a message.'}</Txt>
+      </View>}
+      {paseo ? <PaseoModels client={client} model={model} status={status} onRetry={check} onPick={onPick} />
+        : <Connections client={client} model={routed ? undefined : model} onPick={onPick} consult={consult} />}
       {consult ? null : <>
       <Txt weight="600">Offline demo</Txt>
       <View role="radiogroup" aria-label="Model" style={{ gap: 2 }}>

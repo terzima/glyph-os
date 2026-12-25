@@ -35,7 +35,7 @@ Tap the microphone beside Send to start dictation. Tap it again to stop and appe
 
 In a project, approve the saved version in the document editor or the playing cut in **Review draft**. Each project holds one current document and one current cut. Approving another version replaces that baseline and keeps the record. Fresh prompts include approved text and cut metadata. Open the approved cut to revise from its exact edit list. Review shows usage for the linked successful cuts, excluding other chat, unlinked work and failed attempts.
 
-For a second opinion, choose **Consult** in an agent chat using direct Claude or Codex. Check the named specialist and model before sending. The specialist uses their last direct Claude or Codex DM model when available, otherwise the current model. Their profile and the new message go to a separate call. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
+For a second opinion, choose **Consult** in an agent chat using Claude or Codex on either engine. Check the named specialist and model before sending. Both calls stay on the chosen engine. A saved Direct consultation preference takes priority in Direct chats. Otherwise the specialist uses their last Claude or Codex DM model on that engine when available, then the current model. Their profile and the new message go to a separate call. The lead gets up to 16,000 characters of their advice. There is no further delegation or Library access on that turn. **View advice** shows what the lead received. Completed consultations include both calls in usage when reported. Interrupted calls can still consume quota.
 
 ### Optional background host
 
@@ -96,16 +96,15 @@ Only local stdio servers supporting the 2025 handshake work here. Grants are hos
 
 ### Optional local Paseo connection
 
-Direct connections need no Paseo installation. To try the separate service from this checkout, install once and run the foreground launcher on the Mac.
+Direct connections need no Paseo installation. For Paseo, run the following once from this checkout on the host Mac while Glyph is stopped. It installs the pinned SDK and server under `~/.local/share/glyph-os/paseo` and enables automatic startup with the personal Glyph host.
 
 ```sh
-npm install --prefix "$HOME/.local/share/glyph-os/paseo" --ignore-scripts --no-audit --no-fund --save-exact @getpaseo/client@0.22.4 @getpaseo/server@0.22.4
-node scripts/paseo.mjs
+npm run paseo:setup
 ```
 
-Reopen **Model & usage**, select **Paseo**, choose Codex or Claude and enter an exact model ID. Paseo controls accounts, billing and retained request history. Check its settings before sending. Tools and relay are disabled in the dedicated service. Codex can still read local files before a tool attempt fails the turn. Only use this with a trusted local setup. Stopping or disconnecting may leave work running. Check before repeating a request.
+Start the host and open **Model & usage**. Select **Paseo**, choose Codex or Claude, pick or enter an exact model ID and press **Use through Paseo**. Suggestions come from Direct. Service readiness does not confirm model or account availability. Paseo controls accounts, billing and retained request history. Check its settings before sending. Paseo’s own agent tools and relay are disabled. Glyph Library tools still work through the host. Frame sharing and web search require Direct Codex. Codex can still read local files before a tool attempt fails the turn. Only use this with a trusted local setup. Stopping or disconnecting may leave work running. Check before repeating a request.
 
-Return to **Direct** and choose a model to switch back. Stop the launcher with Control-C. It removes its connection and configuration files on normal shutdown. After a crash, check that the service is stopped before moving aside stale `connection.json` and `service/config.json` in the installation folder. Preserve any history you need.
+Return to **Direct** and choose a model to switch back. The service removes its connection and configuration files when the host stops normally. To disable startup, quit the host and remove only the `managed` marker in the Paseo installation folder. After a crash, check that the service is stopped before moving aside stale `connection.json` and `service/config.json` in the installation folder. Preserve any history you need.
 
 ### Personal account limits
 

@@ -30,7 +30,8 @@ export const modelId = (model: Model) => model.split('/')[viaPaseo(model) ? 2 : 
 export const modelLabel = (model: Model) => viaPaseo(model) ? 'Paseo · ' + modelId(model) : modelId(model) ?? model
 export type Artifact = { references?: MediaSelection; previous?: { name: string; revision: string }; library: string; name: string; revision?: string; sources?: ToolRequest['files']; edits?: string }
 export type Consultation = { brief?: string; agentId: string; model: Model; version: string }
-export const canConsult = (model: Model) => !viaPaseo(model) && ['codex','claude'].includes(providerFor(model) ?? '')
+export const canCoordinate = (model: Model) => ['codex','claude'].includes(providerFor(model) ?? '')
+export const canConsult = (model: Model) => !viaPaseo(model) && canCoordinate(model)
 export type TurnResult = { advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = {

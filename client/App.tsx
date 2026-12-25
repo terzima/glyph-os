@@ -13,7 +13,7 @@ import { LibrarySheet } from './LibrarySheet'
 import type { Artifact, ToolRequest } from '../contracts'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native'
-import { canSearch, contextMessages, canConsult, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
+import { canSearch, contextMessages, canCoordinate, type Consultation, currentApprovals, contextMemory, viaPaseo, type MemoryRef, livePrompt, providerFor, models, type HistoryMode, type Message, type Model } from '../contracts'
 import { draftText, GlyphClient, NEW_CHAT, pendingSends, type ClientState } from './connection'
 import { applyTheme, host, newId, onForeground, store } from './platform'
 import { FilesSheet } from './FilesSheet'
@@ -223,8 +223,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     }
     if (fact && !providerFor(model)) return setFailure('Select a live model to use a fact.')
     if (fact && !included.some(m => m.kind === 'fact')) return setFailure('That fact changed. Remove it and choose again.')
-    if (consult && (!canConsult(model) || action || !peer || (peer.profile?.version ?? '') !== consult.version)) {
-      return setFailure('Consult a specialist in a direct Claude or Codex chat without files. Check your selection.')
+    if (consult && (!canCoordinate(model) || viaPaseo(consult.model) !== viaPaseo(model) || action || !peer || (peer.profile?.version ?? '') !== consult.version)) {
+      return setFailure('Consult a specialist in a Claude or Codex chat without files. Check the selected engine and specialist.')
     }
     if (action?.visuals && (viaPaseo(model) || providerFor(model) !== 'codex')) return setFailure('Turn off frame sharing or choose direct Codex.')
     if (action && !providerFor(model)) return setFailure('Select a live model to use Library files.')
@@ -357,7 +357,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {agent && !thread?.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
           {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
-            agent && canConsult(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
+            agent && canCoordinate(model) && !action && <Button testID="consult" label="Consult" onPress={() => setSheet({kind:'consult'})} />}
           {thread && <Button testID="open-memory" label={included.length ? 'Memory · ' + included.length : 'Memory'} onPress={() => setSheet({kind:'memory'})} />}
           {fact && <Button label="Remove fact" testID="remove-fact" onPress={() => attach()} />}
           <Button testID="open-library"  label={action?.baseline ? 'Revise · ' + action.baseline.name : action ? 'Library · ' + action.files.length + ' selected' + (action.references?.length ? ' · ' + action.references.length + ' ref' : '') : 'Library'}
@@ -401,6 +401,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
       )}
       {sheet?.kind === 'consult' && <Sheet testID="consult-sheet" title="Consult a specialist" narrow={narrow} onClose={closeSheet}>
         <Txt>Two calls. The specialist gets their profile and the question below. Leave it blank to share your entire next message. {agent?.name} reviews their answer. No files or additional delegation.</Txt>
+        {viaPaseo(model) && <Txt tone="muted">Both calls use Paseo and its account and history settings. Choose a specialist below. Direct model preferences apply only in Direct chats.</Txt>}
         <TextInput testID="consult-question" aria-label="Specialist question" multiline value={sheet.brief ?? ''}
           placeholder="Optional separate question" placeholderTextColor={colors.muted}
           onChangeText={brief => setSheet({...sheet,brief})}
@@ -408,7 +409,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
         {(sheet.brief?.length ?? 0) > 16000 && <Txt role="alert">Keep the question under 16,001 characters.</Txt>}
         {agents.filter(a => a.id !== agent?.id && !a.profile?.error).map(a => {
           const dm = threads.find(t => t.kind === 'dm' && t.agentId === a.id)
-          const selected = a.profile?.consultModel ?? (dm && canConsult(dm.model) ? dm.model : model)
+          const preferred = viaPaseo(model) ? undefined : a.profile?.consultModel
+          const selected = preferred ?? (dm && canCoordinate(dm.model) && viaPaseo(dm.model) === viaPaseo(model) ? dm.model : model)
           return <Button key={a.id} disabled={(sheet.brief?.length ?? 0) > 16000} testID={'consult-' + a.id} label={a.name + ' · ' + selected}
             onPress={() => { choosePeer({brief:sheet.brief?.trim() || undefined, agentId:a.id, version:a.profile?.version ?? '', model:selected}); closeSheet() }} />
         })}

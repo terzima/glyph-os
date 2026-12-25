@@ -9,6 +9,7 @@
   },
   "packageManager": "npm@11.21.3",
   "scripts": {
+    "paseo:setup": "node scripts/setup-paseo.mjs",
     "test": "npm run check && npm run test:journey",
     "check": "node scripts/check.mjs && npm run lint && node --test host/*.test.ts",
     "build:web": "CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 expo export --platform web --output-dir dist/web --clear",

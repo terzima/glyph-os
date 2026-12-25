@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AccessibilityInfo, Platform, ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
 import { useDictation, type Speech } from './useDictation'
-import { modelLabel, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
+import { modelId, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
 import { host, growingInput } from './platform'
 import { copyText } from './platformClipboard'
 import { Button, Txt, useColors } from './ui'
@@ -157,6 +157,8 @@ export function Composer({ speech, onDictated, text, model, placeholder, busy, s
   const colors = useColors()
   const [focused, setFocused] = useState(false)
   const dictation = useDictation(speech, onDictated)
+  const engine = viaPaseo(model) ? 'Paseo' : providerFor(model) ? 'Direct' : 'Demo'
+  const name = modelId(model) ?? model
   const send = () => {
     if (!busy && !dictation.active) onSend()
   }
@@ -178,8 +180,9 @@ export function Composer({ speech, onDictated, text, model, placeholder, busy, s
           style={[{ color: colors.ink, fontSize: 16, lineHeight: 23, minHeight: 42, maxHeight: 220, paddingHorizontal: 9, paddingVertical: 9, textAlignVertical: 'top' }, growingInput]}
         />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Button label={`Model: ${model}`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '60%', flexShrink: 1 }}>
-            <Txt numberOfLines={1} size={13} tone="muted">{modelLabel(model)} ▾</Txt>
+          <Button label={`Engine: ${engine}. Model: ${name}. Change`} testID="model-picker" onPress={onPickModel} style={{ paddingHorizontal: 9, maxWidth: '60%', flexShrink: 1 }}>
+            <Txt testID="composer-engine" size={13} weight="600" tone={engine === 'Paseo' ? 'accent' : 'ink'}>{engine}</Txt>
+            <Txt numberOfLines={1} size={13} tone="muted" style={{ flexShrink: 1 }}>{name} ▾</Txt>
           </Button>
           <Txt role="status" testID="composer-status" numberOfLines={1} size={12.5} tone="muted" style={{ flex: 1, textAlign: 'right', paddingRight: 4 }}>{status}</Txt>
           <Button label="Attach files" icon="plus" iconOnly testID="attach-files" onPress={onAttach} />

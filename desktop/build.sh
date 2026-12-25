@@ -35,6 +35,8 @@ cp "$here/Info.plist" "$app/Contents/Info.plist"
 cp "$CARGO_TARGET_DIR/release/glyph-os" "$app/Contents/MacOS/glyph-os"
 strip -x "$app/Contents/MacOS/glyph-os"
 cp "$input/package.json" "$resources/package.json"
+mkdir -p "$resources/scripts"
+cp "$input/scripts/paseo.mjs" "$resources/scripts/"
 for dir in host contracts; do
   rsync -a --exclude='.*' --exclude=node_modules --exclude=data --exclude='*.test.ts' \
     --exclude='*.sqlite*' --exclude='*.log' "$input/$dir" "$resources/"

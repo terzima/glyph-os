@@ -156,3 +156,27 @@ test('a lost connection fails the turn and reconnects only to clean up', async t
   await assert.rejects(runPaseo('run-1', 'codex', 'gpt-test', 'Hi', idle), /connection to Paseo was lost/)
   assert.deepEqual(names(calls()).slice(4), ['send', 'connect', 'archive agent', 'archive workspace', 'close', 'close'])
 })
+
+test('a Paseo specialist and lead get distinct attempts and isolated prompts', async t => {
+  const calls = setup(t, done)
+  const { Runtime } = await import('./runtime.ts')
+  const data = join(process.env.HOME!, 'Library/Application Support/local.glyph.os')
+  mkdirSync(data, { recursive: true })
+  const runtime = new Runtime(data)
+  t.after(() => runtime.close())
+  runtime.launch('pair', { model: 'paseo/codex/test', agent: null, messages: [], prompt: 'Lead only',
+    specialist: { name: 'Lola', model: 'paseo/claude/test', prompt: 'Review this hook' } })
+  let evidence = runtime.lookup('pair')
+  for (let i = 0; evidence?.state === 'running' && i < 100; i++) {
+    await sleep(20)
+    evidence = runtime.lookup('pair')
+  }
+  assert.equal(evidence?.state, 'completed')
+  assert.equal(evidence.result?.advice?.text, 'Hello')
+  assert.equal(evidence.result?.apiUsd, 0.5)
+  const log = calls()
+  const prompts = log.filter(e => e.call === 'send').map(e => e.value)
+  assert.equal(prompts[0], 'Review this hook')
+  assert.match(prompts[1], /Lead only[\s\S]*Hello/)
+  assert.equal(new Set(log.filter(e => e.call === 'agent').map(e => e.value.idempotencyKey)).size, 2)
+})

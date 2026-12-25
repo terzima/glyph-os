@@ -385,6 +385,7 @@ test('Only the requested specialist gets the isolated question, with no files or
   for (const agentId of ['doug','unknown']) {
     assert.throws(() => c.store.execute({...send,id:id(),consult:{...consult,agentId}}), /specialist/)
   }
+  assert.throws(() => c.store.execute({...send,id:id(),consult:{...consult,model:'paseo/claude/test'}}), /same engine/)
   assert.throws(() => c.store.execute({...send,id:id(),consult,action:{}}), /without Library/)
   const action = {tool:'cut',visuals:true,library:'example',files:[{name:'clip.mp4',revision:'1'}]}
   for (const override of [{model:'claude/test'}, {model:'paseo/codex/test'}, {action:{...action,tool:'read'}}, {action:{...action,visuals:'true'}}]) {

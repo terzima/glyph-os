@@ -25,7 +25,7 @@ const PREFERENCES: Record<ModelKey, { label: string; detail: string }> = {
   defaultModel: { label: 'Default model',
     detail: 'Preselected in this agent’s chats and projects until their first message. You can pick another model there.' },
   consultModel: { label: 'Model when consulted',
-    detail: 'Used when another agent consults this one. Direct Claude or Codex only. If not set, uses this agent’s last direct model or the asking chat’s model.' },
+    detail: 'For Direct consultations only. Otherwise the specialist uses their latest Claude or Codex DM selection on the same engine, or the asking chat’s model.' },
 }
 
 const formOf = (agent: Agent): Form => ({

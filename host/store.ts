@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
+import { canCoordinate, canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, viaPaseo, providerFor } from '../contracts/index.ts'
 import type { Approval, Memory, MemoryImport, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
@@ -671,8 +671,9 @@ function parse(input: unknown): Command {
       const consult = fields.consult as Extract<Command, {type:'send'}>['consult']
       if (consult !== undefined && (!consult || typeof consult.agentId !== 'string' || typeof consult.version !== 'string' ||
           (consult.brief !== undefined && (typeof consult.brief !== 'string' || !consult.brief.trim() || consult.brief.length > 16000)) ||
-          typeof consult.model !== 'string' || !canConsult(consult.model) || !canConsult(model()) || fields.action !== undefined)) {
-        throw new CommandError(400, 'Consultations require direct Claude or Codex chat without Library tools.')
+          typeof consult.model !== 'string' || !canCoordinate(consult.model) || !canCoordinate(model()) ||
+          viaPaseo(consult.model) !== viaPaseo(model()) || fields.action !== undefined)) {
+        throw new CommandError(400, 'Consultations require Claude or Codex on the same engine without Library tools.')
       }
       const action = fields.action as RunInput['action']
       if (action !== undefined && (!action || !providerFor(model()) ||

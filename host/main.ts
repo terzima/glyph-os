@@ -7,6 +7,7 @@ import type { Memory, Snapshot } from '../contracts/index.ts'
 import { Phones, PhoneError } from './phones.ts'
 import { startServe } from './serve.ts'
 import { Playback } from './playback.ts'
+import { fork } from 'node:child_process'
 import { paseoReady } from './paseo.ts'
 import { Library } from './library.ts'
 import { tools } from './tools.ts'
@@ -409,6 +410,12 @@ server.on('listening', () => {
       console.error('Could not publish the local host address.')
       process.exit(1)
     }
+  }
+  if (personal(dataDirectory) && existsSync(join(homedir(), '.local/share/glyph-os/paseo/managed'))) {
+    // The launcher owns its daemon and shuts it down when this host disconnects.
+    const service = fork(new URL('../scripts/paseo.mjs', import.meta.url), [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+    service.on('error', () => console.error('Paseo could not start.'))
+    service.on('exit', () => { if (!stopping) console.error('Paseo stopped. Check the local service.') })
   }
   console.log(address)
   void phones.resume(startServe, phoneHandler).catch(() => console.error('Private access unavailable. Check Phone access on the Mac.'))
