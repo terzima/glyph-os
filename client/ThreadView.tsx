@@ -69,8 +69,11 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
           const observed = providerFor(message.model) ? result?.model ? 'Answered by ' + result.model : message.status === 'completed' ? 'Model unreported' : '' : 'simulated'
           const price = result?.apiUsd != null ? '~$' + result.apiUsd.toFixed(4) + ' API equivalent' : ''
           const meta = mine ? (message.status === 'unknown' ? status : '') : [message.model, result?.session === 'continued' ? 'Session continued' : result?.session === 'new' ? 'New session' : '', observed, usage, price, partial && 'Not a final answer', status].filter(Boolean).join(' · ')
+          // Each update the agent wrote stays on screen as its own short message while the run goes on.
+          const updates = message.status === 'running' ? result?.steps?.filter(({ state }) => state === 'note').map(({ label }) => label) ?? [] : []
+          if (updates.at(-1) === message.text) updates.pop()
           return (
-            <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
+            <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} earlier={updates} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
               {meta ? <Txt size={12} tone={live ? 'accent' : 'muted'} testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
               {result?.steps?.length ? <Steps id={message.id} steps={result.steps} plan={result.plan} running={message.status === 'running'} access={result.toolCalls?.[0]} />
@@ -126,12 +129,11 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
 const compact = { minHeight: 32, minWidth: 32, paddingHorizontal: 6 }
 const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menlo', default: 'monospace' })
 
-/** Follows a run in plain words: what the agent last said, its plan with ticks, and the exact actions behind a button. */
+/** Follows a run under the agent's own updates: its plan with ticks, and the exact actions behind a button. */
 function Steps({ id, steps, plan = [], running, access }: { id: string; steps: Step[]; plan?: Task[]; running: boolean; access?: string }) {
   const colors = useColors()
   const [open, setOpen] = useState(false)
   const actions = steps.filter(({ state }) => state !== 'note')
-  const said = steps.findLast(({ state }) => state === 'note')?.label
   const done = plan.filter(({ state }) => state === 'done').length
   const count = actions.length + (actions.length === 1 ? ' action' : ' actions')
   const stage = (state: Step['state']) => state === 'running' ? running ? 'Now' : 'Unconfirmed'
@@ -139,8 +141,8 @@ function Steps({ id, steps, plan = [], running, access }: { id: string; steps: S
   const summary = running || open
   return (
     <View testID={'steps-' + id} style={{ width: '100%', maxWidth: '88%', gap: 8, paddingHorizontal: 4 }}>
-      {running && said ? <Txt size={13.5} testID={'steps-said-' + id} numberOfLines={open ? undefined : 4}>{said}</Txt> : null}
       {summary && plan.length ? <View testID={'plan-' + id} style={{ gap: 4 }}>
+        <Txt size={12} weight="600" tone="muted" testID={'plan-title-' + id}>Plan · {done} of {plan.length} done</Txt>
         {plan.map((task, index) => {
           const now = running && task.state === 'active'
           return (
@@ -190,10 +192,15 @@ function CopyButton({ label, text, testID }: { label: string; text: string; test
   )
 }
 
-function Bubble({ mine, author, text, testID, children }: { mine: boolean; author: string; text: string; testID: string; children?: ReactNode }) {
+function Bubble({ mine, author, text, testID, earlier = [], children }: { mine: boolean; author: string; text: string; testID: string; earlier?: string[]; children?: ReactNode }) {
   const colors = useColors()
   return (
     <View testID={testID} aria-label={`${author} said`} role="group" style={{ alignItems: mine ? 'flex-end' : 'flex-start', gap: 3 }}>
+      {earlier.map((update, index) => (
+        <View key={index} testID={testID + '-update-' + index} style={{ maxWidth: '88%', paddingHorizontal: 13, paddingVertical: 8, borderRadius: 15, backgroundColor: colors.soft, marginBottom: 3 }}>
+          <Txt size={13.5} tone="muted">{update}</Txt>
+        </View>
+      ))}
       <View style={{
         maxWidth: '88%', paddingHorizontal: 15, paddingVertical: 11, borderRadius: 18, backgroundColor: mine ? colors.mine : colors.soft,
         borderBottomRightRadius: mine ? 5 : 18, borderBottomLeftRadius: mine ? 18 : 5,

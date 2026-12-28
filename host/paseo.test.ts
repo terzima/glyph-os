@@ -291,6 +291,8 @@ test('workspace and full access apply to one isolated agent in the chosen folder
     { type: 'timeline', item: { type: 'assistant_message', messageId: 'm2', text: '- [x] Check the  clip\nNow the brief.' } },
     call('b', 'running', { type: 'read', filePath: '/work/notes/brief.md' }),
     call('b', 'failed', { type: 'read', filePath: '/work/notes/brief.md' }),
+    { type: 'timeline', item: { type: 'assistant_message', messageId: 'm3', text: '- [x] Read the brief --token=synthetic-secret\nThe brief is miss' } },
+    { type: 'timeline', item: { type: 'assistant_message', messageId: 'm3', text: 'ing.\n- [x] Rep' } },
     ...done.events,
   ]
   for (const provider of ['codex', 'claude'] as const) for (const mode of ['workspace', 'full'] as const) {
@@ -303,7 +305,9 @@ test('workspace and full access apply to one isolated agent in the chosen folder
       const plans: unknown[] = []
       const reply = await runWorkspacePaseo('run-1', provider, 'test', 'Edit it', idle, (text, steps, plan) => { progress.push(text); if (steps) seen.push(steps); if (plan) plans.push(plan) }, work, mode)
       assert.equal(reply.text, 'Hello')
-      assert.ok(progress.includes('Check the clip length…'))
+      // The bubble shows the agent's updates, never an action label, and a tick counts before any action follows it.
+      assert.deepEqual([...new Set(progress.filter(text => !text.endsWith('…')))], ['Checking the clip first.', 'Now the brief.', 'The brief is miss', 'The brief is missing.'])
+      assert.deepEqual(plans.at(-1), [{ text: 'Check the clip', state: 'done' }, { text: 'Read the brief --token=•••', state: 'done' }, { text: 'Report back', state: 'active' }])
       const steps = [
         { label: 'Checking the clip first.', state: 'note' },
         { label: 'Check the clip length', detail: 'ffprobe clip.mov --token=•••', state: 'done' },
@@ -312,10 +316,12 @@ test('workspace and full access apply to one isolated agent in the chosen folder
       ]
       assert.deepEqual(reply.steps, steps)
       const brief = 'Read the brief --token=•••'
-      assert.deepEqual(plans[0], [{ text: 'Check the clip', state: 'active' }, { text: brief, state: 'pending' }, { text: 'Report back', state: 'pending' }])
-      assert.deepEqual(reply.plan, [{ text: 'Check the clip', state: 'done' }, { text: brief, state: 'active' }, { text: 'Report back', state: 'pending' }])
+      // A bullet still being written is held back until its line ends or an action follows.
+      assert.deepEqual(plans[0], [{ text: 'Check the clip', state: 'active' }, { text: brief, state: 'pending' }])
+      assert.deepEqual(plans[1], [{ text: 'Check the clip', state: 'active' }, { text: brief, state: 'pending' }, { text: 'Report back', state: 'pending' }])
+      assert.deepEqual(reply.plan, [{ text: 'Check the clip', state: 'done' }, { text: brief, state: 'done' }, { text: 'Report back', state: 'done' }])
       assert.deepEqual(seen.at(-1), steps)
-      assert.deepEqual((seen[1] as object[])[1], { label: 'Check the clip length', detail: 'ffprobe clip.mov --token=•••', state: 'running' })
+      assert.deepEqual((seen[2] as object[])[1], { label: 'Check the clip length', detail: 'ffprobe clip.mov --token=•••', state: 'running' })
       assert.deepEqual(reply.toolCalls,['Paseo · ' + mode, 'shell'])
       const log = calls()
       assert.deepEqual(names(log), ['connect', 'workspace', 'agent', 'subscribe', 'send', 'archive agent', 'archive workspace', 'close'])

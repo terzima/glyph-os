@@ -345,6 +345,7 @@ async function runTurn(
     const names = new Set<string>()
     const calls = new Map<string, Step>()
     let partial = ''
+    let update = 'Getting started'
     let message: string | undefined
     await step(agent.timeline.subscribe(({ event }) => {
       const item = event.item
@@ -355,7 +356,10 @@ async function runTurn(
         if (!known && item.status !== 'running') return
         // What the agent said before acting is the reason for the action.
         const said = known ? '' : check(plan, partial)
-        if (said) steps.push({ label: brief(masked(said), 600), state: 'note' })
+        if (said) {
+          update = brief(masked(said), 600)
+          steps.push({ label: update, state: 'note' })
+        }
         if (!known) partial = ''
         const entry = known ?? { label: name, state: 'running' as const }
         // Arguments can arrive after the call starts.
@@ -367,7 +371,8 @@ async function runTurn(
           if (item.callId) calls.set(item.callId, entry)
           if (steps.length > STEPS) steps.shift()
         }
-        progress?.(item.status === 'running' ? entry.label + '…' : partial || entry.label + '…', steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
+        // The bubble carries the agent's own words. Actions stay behind the details button.
+        progress?.(update, steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
         return
       }
       // Agents with a to-do tool report the whole list each time it changes.
@@ -377,7 +382,7 @@ async function runTurn(
           if (typeof text === 'string' && text.trim()) plan.push({ text: brief(masked(text.trim()), 140), state: completed || status === 'completed' ? 'done' : status === 'in_progress' ? 'active' : 'pending' })
         }
         advance(plan)
-        progress?.(plan.find(task => task.state === 'active')?.text ?? 'Working…', steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
+        progress?.(update, steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
         return
       }
       observe(event, turn)
@@ -385,7 +390,11 @@ async function runTurn(
         if (item.messageId !== message) partial = ''
         message = item.messageId
         partial = (partial + item.text).slice(-64000)
-        progress?.(partial)
+        if (!work) return void progress?.(partial)
+        // Ticks count as soon as their line is complete. A bullet still being written stays out of view.
+        const cut = partial.lastIndexOf('\n') + 1
+        const said = check(plan, partial.slice(0, cut) + (/^[ \t]*[-*]/.test(partial.slice(cut)) ? '' : partial.slice(cut)))
+        progress?.(said || update, steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
       }
     }).ready)
     signal.throwIfAborted()
@@ -396,10 +405,14 @@ async function runTurn(
     const usage = await step(turn.promise)
     const { status, lastMessage, final } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
-    result = { text: lastMessage, ...reported(provider, usage) }
+    // Ticks owed after the last action open the reply. They belong to the plan, so the reply is shown without them.
+    const lines = lastMessage.split('\n')
+    const owed = plan.length ? lines.findIndex(line => line.trim() && !box.test(line)) : 0
+    if (owed > 0) check(plan, lines.slice(0, owed).join('\n'))
+    result = { text: owed > 0 ? lines.slice(owed).join('\n').trim() : lastMessage, ...reported(provider, usage) }
     if (work) result.toolCalls = ['Paseo · ' + work.mode, ...names]
     if (steps.length) result.steps = steps
-    // Checklist lines are read before an action, so the closing part has no later action to tick it. The reply ends it.
+    // The closing part is usually the reply itself, which nothing can tick afterwards.
     const open = plan.filter(task => task.state !== 'done')
     if (open.length === 1 && open[0] === plan.at(-1)) open[0].state = 'done'
     if (plan.length) result.plan = plan
