@@ -7,7 +7,7 @@ import { knowledge } from './knowledge.ts'
 import type { Library } from './library.ts'
 import { callMcpTool, mcpTools } from './mcp.ts'
 import type { RunInput } from './provider.ts'
-import { highlightsReady, runTool, tools as fileTools } from './tools.ts'
+import { draftStatus, highlightsReady, runTool, tools as fileTools } from './tools.ts'
 import { SpeechError } from './transcribe.ts'
 
 type Access = NonNullable<RunInput['automatic']>
@@ -105,8 +105,19 @@ export async function runAutomatic(directory: string, library: Library, access: 
       specialists: team.map(({peer}) => ({id:peer.id, name:peer.name, role:peer.role})),
       example: { tasks: [{ agent: team[0].peer.id, brief: 'A focused standalone assignment' }] } }] : []),
   ]
-  if (!catalog.length) return ask('No automatic tools are available for this request.', 0)
+  const editing = !delegated && grants.includes('cut') ? [
+    'Current host check for your enabled Make a draft tool. This overrides earlier replies about missing features.',
+    draftStatus(),
+    project?.offers('project/cut')
+      ? 'Use project/cut for an explicit edit with saved sources.'
+      : 'No editable source attached to this turn. Ask for a Library video as a source' +
+        (grants.includes('projectMedia') ? ' or a saved project source.' : '.') +
+        ' A missing input does not mean the editing feature is missing. Library search results alone never authorize reading a file.',
+  ].join(' ') : ''
+  if (!catalog.length) return ask([editing, 'No automatic tools are available for this request.'].filter(Boolean).join('\n'), 0)
   const instructions = [
+    editing,
+    'The catalog lists only calls available this turn. When describing capabilities, distinguish enabled tools waiting for inputs from unavailable features. A Knowledge miss says nothing about installed tools.',
     'Answer normally. To use a tool for the current request, return GLYPH_TOOL on its own line followed by JSON only.',
     'Use {"id":"exact catalog id","args":{...}} matching the example. Never repeat completed work.',
     team.length && 'Never use native tools. Request delegation only via GLYPH_TOOL. Delegate when asked or when specialist expertise is useful. Give only necessary context. Never copy secrets or unrelated history. Synthesize the results and identify blockers.',

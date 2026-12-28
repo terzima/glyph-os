@@ -3,7 +3,7 @@ import { libraryTools } from '../contracts/index.ts'
 import type { LibraryInfo, ToolRequest, TurnResult } from '../contracts/index.ts'
 import type { ChatResult } from './cli.ts'
 import { captionsAvailable } from './captions.ts'
-import { renderCut, sampleFrames, trackTypes, type Frame } from './cut.ts'
+import { draftAvailable, renderCut, sampleFrames, trackTypes, type Frame } from './cut.ts'
 import { FileError, type ProjectFiles } from './files.ts'
 import type { Library } from './library.ts'
 import { speechAvailable, transcribe } from './transcribe.ts'
@@ -106,12 +106,20 @@ const draft: Tool = {
 }
 
 const registry = [draft, documents, analyze]
-export const highlightsReady = () => captionsAvailable() && speechAvailable()
+export const highlightsReady = () => draftAvailable() && captionsAvailable() && speechAvailable()
+
+export function draftStatus() {
+  if (!draftAvailable()) return 'Make a draft requires FFmpeg and FFprobe on the host.'
+  const missing = [!speechAvailable() && 'local Whisper', !captionsAvailable() && 'the Remotion renderer with Chrome'].filter(Boolean)
+  return missing.length
+    ? 'Plain titles and captions are available. Word highlights require ' + missing.join(' and ') + '.'
+    : 'Remotion word highlighting is available. Make a draft can combine an opening title with white captions on a dark background and yellow highlighting of each spoken word using local Whisper. Custom motion graphics and layered sound effects are outside this tool.'
+}
 export function tools() {
   return registry.map(({ prepare, finish, ...info }) => info.id === draft.id && !speechAvailable()
     ? { ...info, description: 'Speech currently unavailable. Specify clip order and times. Timing, format and any available transcript go to your model, for clips and references alike. Only if enabled, up to 24 still frames across both go to OpenAI. Original video and audio stay local. References guide the edit and never appear in it.' }
-    : info.id === draft.id && captionsAvailable()
-      ? { ...info, description: info.description + ' Remotion word highlighting is available.' }
+    : info.id === draft.id
+      ? { ...info, description: info.description + ' ' + draftStatus() }
       : info)
 }
 

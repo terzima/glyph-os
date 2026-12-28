@@ -37,6 +37,21 @@ async function setup(t: TestContext) {
   return { drive, write, run, results }
 }
 
+test('a DM reports enabled editing separately from the tools it can call without footage', async t => {
+  const { run } = await setup(t)
+  const grants = ['knowledge','inventory','suggestMemory','projectMedia','cut']
+  const { prompts } = await run([lookup('Paperclip'), 'Done'], grants)
+  for (const prompt of prompts) {
+    assert.match(prompt, /host check for your enabled Make a draft/)
+    assert.match(prompt, /Remotion|requires FFmpeg/)
+    assert.match(prompt, /No editable source attached/)
+    assert.doesNotMatch(prompt, /"id":"project\/cut"/)
+  }
+  for (const denied of [await run(['Done'], ['inventory']), await run(['Done'], grants, true)]) {
+    assert.doesNotMatch(denied.prompts[0], /enabled Make a draft/)
+  }
+})
+
 test('a Knowledge lookup returns cited excerpts from that folder only', async t => {
   const { drive, write, run, results } = await setup(t)
   write('Knowledge/Brand/Style.md', 'Launch films use warm yellow.')

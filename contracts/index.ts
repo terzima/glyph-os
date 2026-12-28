@@ -90,8 +90,10 @@ function toolContext(agent: Agent, model: Model) {
     ...enabled.map(([, tool]) => tool.label + ' — ' + tool.detail),
     enabled.some(([id]) => id === 'cut' || id === 'analyze') &&
       'Glyph uses FFprobe and optional local Whisper. Only use supplied timing, transcripts and images as evidence.',
-    agent.tools?.includes('cut') && providerFor(model) === 'codex' && !viaPaseo(model) &&
-      'For drafts the owner can opt into sharing sampled frames with Codex.',
+    agent.tools?.includes('cut') &&
+      'Sampled frames require direct Codex and explicit Share sample frames on a Make a draft attachment. Other routes get timing and available speech only. A pasted video link is not an attached clip.',
+    agent.tools?.includes('full') && viaPaseo(model) &&
+      'Separate from Chat, the owner can authorize one Full access turn in a Paseo project on the host Mac via Context & access without attachments or consultation. It is unrestricted. Never assume it is active or needed for a Library draft.',
     'If a tool request follows, follow its output format. Otherwise no files are attached this turn. If no project tool can supply needed files, ask the owner to select them in Library and use them in the next message. They can describe the task without choosing a tool. Never claim an action ran without a result.',
   ].filter(Boolean).join('\n')
 }

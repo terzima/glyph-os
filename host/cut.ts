@@ -315,6 +315,11 @@ function fields(value: unknown, allowed: string[], label: string): Record<string
   return value as Record<string, unknown>
 }
 
+export function draftAvailable() {
+  try { return Boolean(tool('ffmpeg') && tool('ffprobe')) }
+  catch { return false }
+}
+
 function tool(name: string) {
   for (const path of [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`]) {
     try {
