@@ -19,7 +19,7 @@ const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menl
 const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['skills', 'Skills'], ['tools', 'Tools'], ['automations', 'Automations']] as const
 type Section = (typeof SECTIONS)[number][0]
 
-const EXECUTION = ['workspace', 'full']
+const EXECUTION = ['workspace', 'full', 'dm-workspace', 'dm-full']
 const LOOKUPS = ['web', 'knowledge', 'inventory', 'automaticMcp']
 
 type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
@@ -231,10 +231,13 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
           {tools.filter(([id]) => LOOKUPS.includes(id)).map(([id, { label }]) => permission(id, label))}
           <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
         </Group>
-        {execution.length ? <Group title="Native execution" detail={`Lets ${agent.name} use the provider’s own tools on the host Mac. It works only in project chats with an agent through Paseo.`}>
-          <Txt size={13} tone="muted">Enabling a mode only makes it available. You choose it for each message under Context & access, and it resets after that request. Workspace runs in the project folder and can change existing files. Full access can run commands and change files anywhere your Mac account can. Use it only in Glyph on the host Mac, with instructions and files you trust.</Txt>
+        {execution.length ? <Group title="Native execution" detail={`Paseo can run tools for ${agent.name}. Project modes apply once. DM modes stay on for ordinary messages on this Mac.`}>
+          <Txt size={13} tone="muted">Choose a project mode per message under Context & access. Workspace runs in the project folder and can change existing files. Full access can run commands and change files anywhere your Mac account can. Use it only in Glyph on the host Mac, with instructions and files you trust.</Txt>
           {localHost ? null : <Txt size={13} testID="execution-local-only">Change these in Glyph on the host Mac.</Txt>}
-          {execution.map(([id, { label }]) => permission(id, label))}
+          {execution.filter(([id]) => !id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
+          <Txt weight="600">Direct messages on this Mac</Txt>
+          <Txt size={13} tone="muted">Choose one default or turn both off for Chat. Both use the same agent folder. Attachments, consultations and paired devices stay in Chat. Choose Chat in Context & access to skip execution once.</Txt>
+          {execution.filter(([id]) => id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
         </Group> : null}
         <McpAccess client={client} agent={agent} />
         <Group title="Automatic delegation through Paseo" detail={`Allow ${agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.`}>

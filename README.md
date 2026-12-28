@@ -53,6 +53,12 @@ Use **Settings → Permissions** to open an agent’s tools. The same controls a
 2. **Save new Markdown drafts** lets an agent create a new file under project Files. Existing filenames are protected. **Propose agent preferences** saves a proposal linked to the request. Review it in Memory and activate it to use it in later chats.
 3. Each of these permissions is optional. Automatic tools run in separate sessions, disable direct web search for that turn and may incur multiple model calls. The model chooses when to invoke them. They can write within their grants without another confirmation. Disable grants when working with untrusted content.
 
+### Persistent agent workspaces
+
+Use **Settings → Permissions → Native execution** on the host Mac to choose the default for one agent’s local Paseo direct messages. Both modes use `~/Glyph OS/Workspaces/<agent-id>`. A fresh native run opens that same folder for each message. Keep instructions in `WORKSPACE.md`. **Full access in DMs** allows commands and changes anywhere the Mac account can access. **Workspace in DMs** replaces it with provider restrictions. Switching modes preserves the folder. Turn both off to return to ordinary chat.
+
+Use **Context & access → Chat** for one message without native execution. Attachments, consultations, paired devices, direct providers and projects do not inherit this default. The native turn uses the provider’s own tools in place of the Glyph tool catalog. Stop active work before changing permissions. Lowering access cannot undo earlier changes or stop independent processes.
+
 ### Native execution in a project
 
 On the host Mac, enable Workspace or Full access under the agent’s Tools. In a project, select a Paseo model, type the request without attachments or a consultation, and open **Context & access**. Review the prompt and choose the mode for this send. Regular Send stays in chat. The native turn uses the project Files directory, separate from Library originals. It starts a fresh session and can run for up to an hour. Check files after cancellation or interruption before retrying.

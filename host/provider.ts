@@ -4,7 +4,7 @@ import type { Execution, ProjectAssets, Agent, Model, ToolRequest, TurnResult } 
 export type PaseoCheckpoint = { agentId: string; workspaceId: string }
 export type RunInput = {
   checkpoint?(handle: PaseoCheckpoint): void
-  execution?: { mode: Execution; folder: string }
+  execution?: { mode: Execution; folder: string; personal?: true }
   automatic?: { projectFolder?: string; propose?(text: string): void; assets?: ProjectAssets; agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
   threadId?: string
   continuation?: { context: string; previous: string[]; request: string }

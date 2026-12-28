@@ -26,6 +26,18 @@ const mediaTypes: Record<string, string> = {
   '.mp3': 'mp3', '.wav': 'wav', '.flac': 'flac', '.ogg': 'ogg', '.opus': 'ogg', '.aac': 'aac', '.aif': 'aiff', '.aiff': 'aiff',
 }
 
+export async function agentWorkspace(parent: string, agent: string) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,95}$/i.test(agent)) throw new FileError(400, 'Invalid agent folder')
+  const root = await realpath(parent).catch(() => { throw new FileError(409, 'Reconnect the workspace drive and retry.') })
+  const base = join(root,'Workspaces')
+  const folder = join(base,agent)
+  for (const path of [base, folder]) {
+    await mkdir(path,{mode:0o700}).catch(error => { if (error.code !== 'EEXIST') throw error })
+    if (!(await lstat(path)).isDirectory() || await realpath(path) !== path) throw new FileError(409, 'Check the agent workspace folder.')
+  }
+  return folder
+}
+
 export class ProjectFiles {
   private root: string
   private identity?: string

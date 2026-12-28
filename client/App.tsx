@@ -194,8 +194,10 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
   const team = teamFor(agent, agents, model)
-  const nativeModes = thread?.kind === 'project' && agent && paseo && !action && !consult
-    ? (['workspace','full'] as const).filter(mode => agent.tools?.includes(mode) && (!disconnect || mode !== 'full')) : []
+  const dm = thread?.kind === 'dm' && !disconnect
+  const nativeModes = (dm || thread?.kind === 'project') && agent && paseo && !action && !consult
+    ? (['workspace','full'] as const).filter(mode => agent.tools?.includes(dm ? 'dm-' + mode : mode) && (!disconnect || mode !== 'full')) : []
+  const defaultMode = dm ? nativeModes[0] : undefined
   const media = Boolean((thread?.assets?.files.length || thread?.assets?.references.length) && agent?.tools?.includes('projectMedia'))
   const notes = thread?.kind === 'project' && agent?.tools?.includes('projectNotes')
   const automatic = notes || agent?.tools?.includes('suggestMemory') || media || team.length > 0 || agent?.tools?.some(id => id === 'knowledge' || id === 'inventory' || id === 'automaticMcp')
@@ -259,7 +261,8 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     if (!model) return setSheet({ kind: 'model' })
     if (provider && !confirmedPrompt) {
       if (agent?.profile?.error) return setFailure(agent.profile.error)
-      confirmedPrompt = promptFor(history)
+      execution = defaultMode
+      confirmedPrompt = promptFor(history, execution)
     }
     if (fact && !provider) return setFailure('Select a live model to use a fact.')
     if (fact && !included.some(m => m.kind === 'fact')) return setFailure('That fact changed. Remove it and choose again.')
@@ -398,7 +401,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {approvedCut?.artifact && <Button testID="approved-cut" label={'Approved cut · v' + approvedCut.version} onPress={() => void play(approvedCut.artifact!)} />}
           {approvedDocument && <Txt size={13} tone="muted" testID="approved-document">Approved · {approvedDocument.name} · v{approvedDocument.version}</Txt>}
           {agent && thread && !thread.work?.archived && <Button testID="open-mcp" label="Tools" onPress={() => setSheet({kind:'mcp'})} />}
-          {automatic && provider && !action && !consult && <Button tone="muted" label={team.length ? 'Auto · ' + team.map(t => t.peer.name).join(', ') : 'Auto tools on'}
+          {defaultMode && <Button tone="accent" testID="dm-mode" label={defaultMode === 'full' ? 'Full Mac access' : 'Agent workspace'}
+            onPress={() => setSheet({kind:'avatar',agentId:agent!.id,fromSettings:false,section:'tools'})} />}
+          {!defaultMode && automatic && provider && !action && !consult && <Button tone="muted" label={team.length ? 'Auto · ' + team.map(t => t.peer.name).join(', ') : 'Auto tools on'}
             onPress={() => setSheet({kind:'avatar',agentId:agent!.id,fromSettings:false,section:'tools'})} />}
           {webSearch && <Txt testID="web-available" size={12} tone="muted">Web enabled</Txt>}
           {consult ? <Button testID="remove-consult"  label={peer?.name + (consult.shared?.length ? ' · ' + consult.shared.length + ' shared' : '') + (consult.brief ? ' · Separate question' : ' · Full message') + ' · Remove'} onPress={() => choosePeer()} /> :
@@ -415,7 +420,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
           {action ? <Button label="Remove" onPress={() => select()} /> : null}
           {model && provider ? <Button testID="context" label={nativeModes.length ? "Context & access" : "Context"} tone="muted" disabled={!draftText(state, key).trim() || Boolean(running)}
             onPress={() => setSheet({ kind: 'review', model, key, history: 'provider',
-              prompt: promptFor() })} /> : null}
+              execution: defaultMode, prompt: promptFor('provider', defaultMode) })} /> : null}
         </View>
         {legacy && !thread?.work?.archived ? <Txt role="status" testID="legacy-chat" size={13} tone="muted" style={{ paddingHorizontal: 18, paddingVertical: 6 }}>
           Earlier replies here were simulated. Choose a model to continue. Those replies stay in this chat but are not sent to it.
@@ -541,7 +546,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
               onPress={() => { closeSheet(); void send(sheet.prompt, sheet.history, sheet.execution) }} />
           </View>}>
           {consult && <Txt>{peer?.name} · {consult.model} receives their profile and {consult.brief ? 'only this question' : 'your new message'}{consult.shared?.length ? ' and ' + consult.shared.length + ' shared instructions' : ''}. Their answer is added to this request.{consult.brief ? '\n' + consult.brief : ''}</Txt>}
-          {!consult && !action && team.length > 0 && <Txt>Up to two specialist briefs can be sent through Paseo. {team.map(({peer,model}) => peer.name + ' · ' + model).join(', ')}</Txt>}
+          {!sheet.execution && !consult && !action && team.length > 0 && <Txt>Up to two specialist briefs can be sent through Paseo. {team.map(({peer,model}) => peer.name + ' · ' + model).join(', ')}</Txt>}
           {action?.visuals && <Txt>Includes sampled frames from the selected clips{action.references?.length ? ' and references' : ''}.</Txt>}
           {nativeModes.length > 0 && <View style={{gap:8}}>
             <Txt weight="600">Access for this message</Txt>
@@ -551,7 +556,9 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                 kind={sheet.execution === mode ? 'primary' : 'soft'}
                 onPress={() => setSheet({...sheet,execution:mode,prompt:promptFor(sheet.history,mode)})} />)}
             </View>
-            <Txt tone={sheet.execution === 'full' ? 'accent' : 'muted'}>{sheet.execution === 'full'
+            <Txt tone={sheet.execution === 'full' ? 'accent' : 'muted'}>{defaultMode && sheet.execution
+              ? (sheet.execution === 'full' ? 'Can run commands and change files anywhere on this Mac.' : 'Uses the agent folder with provider restrictions.') + ' This is the default for local Paseo DMs until changed in Permissions. Choose Chat for just this message.'
+              : sheet.execution === 'full'
               ? 'This agent can run commands and change files anywhere your Mac account can access. Only allow trusted instructions and files. Access resets after this request.'
               : sheet.execution ? 'Paseo can run tools in the project folder. Changes can affect existing files. Access resets after this request.'
               : 'Use the agent’s enabled Glyph tools. Native command execution stays off.'}</Txt>

@@ -1,6 +1,6 @@
 import { runWorkspacePaseo, recoverPaseo, PaseoSessions, runPaseo, PaseoError } from './paseo.ts'
 import { Library } from './library.ts'
-import { FileError, ProjectFiles } from './files.ts'
+import { agentWorkspace, FileError, ProjectFiles } from './files.ts'
 import { SpeechError } from './transcribe.ts'
 import { runAutomatic, addUsage } from './automatic.ts'
 import { runTool } from './tools.ts'
@@ -85,8 +85,10 @@ export class Runtime implements Provider {
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
       if (provider === 'google' || !model) throw new PaseoError('Choose a specific Codex or Claude model.')
       if (input.execution) {
-        progress('Opening project · ' + input.execution.mode)
-        const folder = await this.projects.workspace(input.execution.folder)
+        progress((input.execution.personal ? 'Opening agent workspace · ' : 'Opening project · ') + input.execution.mode)
+        const folder = input.execution.personal
+          ? await agentWorkspace(join(homedir(),'Glyph OS'), input.execution.folder)
+          : await this.projects.workspace(input.execution.folder)
         return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, progress, folder, input.execution.mode)
       }
       progress('Connecting to Paseo…')

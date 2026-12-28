@@ -622,3 +622,34 @@ test('Paseo execution needs a local grant, a project and a matching per-turn rev
   assert.equal(input.automatic,undefined)
   assert.equal(input.continuation,undefined)
 })
+
+test('local DM access follows one agent across restarts, downgrades and revocation', t => {
+  const c = setup(t)
+  const grant = (tool:string, version:number, enabled=true) => ({type:'setTool',agentId:'doug',tool,version,enabled,id:id()})
+  const request = (execution:'full'|'workspace', threadId='dm-doug') => {
+    const state = c.store.snapshot()
+    const thread = state.threads.find(t=>t.id===threadId)!
+    const agent = state.agents.find(a=>a.id===thread.agentId)!
+    const model = 'paseo/claude/test'
+    const confirmedPrompt = livePrompt(model,'Work',agent,thread,state.messages,'provider',[],[],false,execution)
+    return {type:'send',id:id(),model,threadId,text:'Work',execution,confirmedPrompt}
+  }
+  assert.throws(()=>c.store.execute(grant('dm-full',0),true),{status:403})
+  c.store.execute(grant('dm-full',0))
+  c.restart()
+  assert.throws(()=>c.store.execute(request('full'),true),{status:403})
+  assert.throws(()=>c.store.execute(request('full','dm-lola')),{status:403})
+  c.store.execute(request('full'))
+  c.finish()
+  const input = launches(c.provider).at(-1)!.input
+  assert.deepEqual(input.execution,{mode:'full',folder:'doug',personal:true})
+  assert.match(input.prompt!,/persistent agent workspace/)
+  assert.equal(input.automatic,undefined)
+  c.store.execute(grant('dm-workspace',1))
+  assert.throws(()=>c.store.execute(request('full')),{status:403})
+  c.store.execute(request('workspace'))
+  c.finish()
+  assert.deepEqual(launches(c.provider).at(-1)!.input.execution,{mode:'workspace',folder:'doug',personal:true})
+  c.store.execute(grant('dm-workspace',2,false))
+  assert.throws(()=>c.store.execute(request('workspace')),{status:403})
+})

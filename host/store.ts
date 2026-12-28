@@ -467,12 +467,14 @@ export class Store {
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
           if (command.execution) {
-            const folder = this.projectFolder(thread.id)
-            if (!folder || !agent || !viaPaseo(command.model) || !grants.includes(command.execution) ||
-                selected || consult || (remote && command.execution === 'full')) {
-              throw new CommandError(403, 'Choose an authorized Paseo project mode without attachments or consultation. Full access requires the host Mac.')
+            const dm = current?.kind === 'dm'
+            const folder = dm ? agent?.id : this.projectFolder(thread.id)
+            const grant = dm ? 'dm-' + command.execution : command.execution
+            if (!folder || !agent || !viaPaseo(command.model) || !grants.includes(grant) ||
+                selected || consult || (remote && (dm || command.execution === 'full'))) {
+              throw new CommandError(403, 'Choose an authorized Paseo mode without attachments or consultation. DM execution and full access require the host Mac.')
             }
-            execution = { mode:command.execution, folder }
+            execution = dm ? { mode:command.execution, folder, personal:true } : { mode:command.execution, folder }
           }
           const projectFolder = grants.includes('projectNotes') ? this.projectFolder(thread.id) : null
           const assets = grants.includes('projectMedia') ? current?.assets : undefined
@@ -596,7 +598,7 @@ export class Store {
         }
         return { threadId: command.threadId }
       case 'setTool': {
-        if (remote && ['workspace','full'].includes(command.tool)) throw new CommandError(403, 'Manage execution permissions on the host Mac.')
+        if (remote && ['workspace','full','dm-full','dm-workspace'].includes(command.tool)) throw new CommandError(403, 'Manage execution permissions on the host Mac.')
         const row = this.db.prepare('SELECT tools,toolVersion FROM agents WHERE id = ?').get(command.agentId)
         if (!row || row.toolVersion !== command.version) throw new CommandError(409, 'Tool access changed. Check the current settings.')
         if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id=r.messageId JOIN threads t ON t.id=m.threadId
@@ -610,6 +612,8 @@ export class Store {
           }
         }
         const tools = new Set<string>(JSON.parse(String(row.tools)))
+        if (command.enabled && command.tool === 'dm-full') tools.delete('dm-workspace')
+        if (command.enabled && command.tool === 'dm-workspace') tools.delete('dm-full')
         if (command.enabled) tools.add(command.tool)
         else tools.delete(command.tool)
         this.db.prepare('UPDATE agents SET tools=?, toolVersion=toolVersion+1 WHERE id=?').run(JSON.stringify([...tools]), command.agentId)

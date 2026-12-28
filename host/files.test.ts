@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
-import { ProjectFiles } from './files.ts'
+import { agentWorkspace, ProjectFiles } from './files.ts'
 
 const project = '11111111-1111-4111-8111-111111111111'
 const other = '22222222-2222-4222-8222-222222222222'
@@ -113,4 +113,19 @@ test('summarizes ordinary media and refuses playlists', async t => {
   await files.put(project, 'notes.txt', body('x'))
   await assert.rejects(files.probe(project, 'notes.txt', signal), status(415))
   await assert.rejects(files.probe(project, 'tone.wav', AbortSignal.abort()), { name: 'AbortError' })
+})
+
+test('agent workspace follows a mounted data root and refuses missing drives or redirected agent folders', async t => {
+  const base = mkdtempSync(join(tmpdir(),'glyph-drive-'))
+  t.after(()=>rmSync(base,{recursive:true,force:true}))
+  const root = join(base,'home'), drive = join(base,'drive')
+  symlinkSync(drive, root)
+  await assert.rejects(agentWorkspace(root,'lola'),status(409))
+  mkdirSync(drive)
+  const folder = await agentWorkspace(root,'lola')
+  writeFileSync(join(folder,'brief.md'),'keep')
+  assert.equal(readFileSync(join(await agentWorkspace(root,'lola'),'brief.md'),'utf8'),'keep')
+  await assert.rejects(agentWorkspace(root,'../lola'),status(400))
+  symlinkSync(folder,join(drive,'Workspaces','other'))
+  await assert.rejects(agentWorkspace(root,'other'),status(409))
 })
