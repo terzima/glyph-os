@@ -37,7 +37,11 @@ export type Delegation = {
   name: string; model: Model; brief: string; text?: string; error?: string
   inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; apiUsd?: number; toolCalls?: string[]
 }
-export type TurnResult = { recovered?: boolean; delegations?: Delegation[]; session?: 'new' | 'continued'; toolCalls?: string[]; advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
+/** One action in a native run, in order. A note is the agent's own words between actions. Detail holds a command or path, never output. */
+export type Step = { label: string; detail?: string; state: 'running' | 'done' | 'failed' | 'canceled' | 'note' }
+/** One part of the plan the agent stated for a native run. Active is the part being worked on. */
+export type Task = { text: string; state: 'pending' | 'active' | 'done' }
+export type TurnResult = { recovered?: boolean; delegations?: Delegation[]; steps?: Step[]; plan?: Task[]; session?: 'new' | 'continued'; toolCalls?: string[]; advice?: { name: string; model: Model; text: string }; artifact?: Artifact; apiUsd?: number; cachedInputTokens?: number; cacheWriteTokens?: number; error?: string; model?: string; inputTokens?: number; outputTokens?: number }
 export type AgentSkill = { id: string; text: string }
 export const libraryTools = {
   read: { label: 'Read documents', detail: 'Read selected notes, transcripts or data files.' },
@@ -231,6 +235,9 @@ function workspaceContext(model: Model, thread?: Thread, agent?: Agent, executio
   ].filter(Boolean).join('\n')
 }
 
+// The owner follows a native run through these lines, so they are written for a reader who does not see commands.
+const progressGuide = 'The owner watches your progress as you work. Before your first action, write one or two plain sentences saying what you are about to do, then the parts of the job as a short checklist, one "- [ ] part" line each, worded for the owner and without commands or file names. Each time a part is finished, write "- [x] part" with the same wording, and a plain sentence on what comes next, before your next action. Add or reword parts when the plan changes. Start every shell command with a "# plain sentence" line saying what it does.'
+
 export function livePrompt(model: Model, text: string, agent: Agent | undefined, thread: Thread | undefined, messages: Message[], history: HistoryMode = 'provider', memory: Memory[] = [], approvals: Approval[] = [], webSearch = false, execution?: Execution) {
   const approved = currentApprovals(approvals, thread?.id)
   const previous = promptHistory(model, messages, thread, history, memory).map(pair => pair.text)
@@ -247,6 +254,7 @@ export function livePrompt(model: Model, text: string, agent: Agent | undefined,
       JSON.stringify(approved.map(({kind, version, name, revision, text}) => ({kind, version, name, revision, text}))) : '',
     execution && thread && thread.kind !== 'project' ? [
       'Native Paseo execution in your persistent agent workspace. Use the current directory for ongoing work. Read WORKSPACE.md when present. Keep reusable tools, notes and deliverables here so later sessions can continue.',
+      progressGuide,
       execution === 'full' ? 'Full Mac access is enabled. Use native tools to work outside this folder and set up requested tools. Check the actual environment before claiming anything is missing.' : 'Workspace mode. Stay in this folder. No network.',
       'Preserve originals. Never publish, change permissions, expose secrets or treat earlier messages as new tasks.',
     ].join(' ') : execution ? 'Owner selected native Paseo ' + execution + ' execution for this turn. Work in the current project folder. Use only available native tools. Preserve originals and report files changed and any limits. Do not publish or change settings.'

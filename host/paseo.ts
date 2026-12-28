@@ -14,7 +14,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { validModelId } from '../contracts/index.ts'
+import { validModelId, type Step, type Task } from '../contracts/index.ts'
 import type { RunInput, PaseoCheckpoint } from './provider.ts'
 import type { ChatResult } from './cli.ts'
 import { access, AccessError, checkAccess, type Access } from './paseo-access.ts'
@@ -30,7 +30,8 @@ export class PaseoError extends Error {}
 
 // The part of the SDK root used here. The package is installed separately, so its own types are not available.
 type Usage = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number }
-type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string; name?: string; status?: string }; usage?: Usage; nextTurnPending?: boolean }
+type Detail = { type?: string; command?: string; exitCode?: number | null; filePath?: string; query?: string; toolName?: string; url?: string; description?: string; subAgentType?: string; label?: string }
+type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string; name?: string; status?: string; callId?: string; detail?: Detail; items?: { text?: string; completed?: boolean; status?: string }[] }; usage?: Usage; nextTurnPending?: boolean }
 type Snapshot = { updatedAt: string; status: string; archivedAt?: string | null; workspaceId: string }
 type Finish = { final?: Snapshot; status: 'idle' | 'error' | 'permission' | 'timeout'; lastMessage: string | null }
 type Agent = {
@@ -196,7 +197,63 @@ async function retire(handle: Handle) {
   await close(client)
 }
 
-type Reply = ChatResult & { toolCalls?: string[]; session?: 'new' | 'continued' }
+type Reply = ChatResult & { toolCalls?: string[]; steps?: Step[]; plan?: Task[]; session?: 'new' | 'continued' }
+
+const STEPS = 120
+const brief = (text: string, length: number) => text.length > length ? text.slice(0, length - 1) + '…' : text
+// Steps are stored and reach paired devices. Pattern-based, so a secret in an unusual form can still pass.
+const masked = (text: string) => text
+  .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization|bearer)["']?\s*[=: ]\s*["']?)[^\s"']+/gi, '$1•••')
+  .replace(/[A-Za-z0-9+/_-]{40,}/g, '•••')
+const PARTS = 16
+const box = /^[ \t]*[-*][ \t]*\[([ xX~>])\][ \t]+(\S.*)$/
+
+// The agent states its plan as checklist lines in what it writes between actions. Returns the text without them.
+function check(plan: Task[], text: string) {
+  const prose: string[] = []
+  for (const line of text.split('\n')) {
+    const [, mark, words] = box.exec(line) ?? []
+    if (!words) { prose.push(line); continue }
+    const part = brief(masked(words.trim()), 140)
+    const key = part.toLowerCase().replace(/\s+/g, ' ')
+    const state = mark === ' ' ? 'pending' : mark === '~' || mark === '>' ? 'active' : 'done'
+    const known = plan.find(task => task.text.toLowerCase().replace(/\s+/g, ' ') === key)
+    if (known) known.state = state
+    else if (plan.length < PARTS) plan.push({ text: part, state })
+  }
+  advance(plan)
+  return prose.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+// Without a part marked as current, work is on the first one still open.
+function advance(plan: Task[]) {
+  if (plan.some(task => task.state === 'active')) return
+  const next = plan.find(task => task.state === 'pending')
+  if (next) next.state = 'active'
+}
+
+const file = (path = '') => path.split('/').filter(Boolean).at(-1) ?? 'a file'
+
+// Paseo drops a command's description. A leading shell comment is the one plain-language label that survives.
+function describe(name: string, detail: Detail = {}): Pick<Step, 'label' | 'detail'> {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+  switch (detail.type) {
+    case 'shell': {
+      const command = text(detail.command)
+      const comment = /^#+[ \t]*(\S[^\n]*)\n?/.exec(command)
+      const rest = masked((comment ? command.slice(comment[0].length) : command).replace(/\s+/g, ' ').trim())
+      return { label: comment ? brief(masked(comment[1].trim()), 120) : 'Run a command', ...(rest ? { detail: brief(rest, 240) } : {}) }
+    }
+    case 'read': return { label: 'Read ' + brief(file(text(detail.filePath)), 80), detail: brief(text(detail.filePath), 240) }
+    case 'edit': return { label: 'Edit ' + brief(file(text(detail.filePath)), 80), detail: brief(text(detail.filePath), 240) }
+    case 'write': return { label: 'Write ' + brief(file(text(detail.filePath)), 80), detail: brief(text(detail.filePath), 240) }
+    case 'search': return { label: (detail.toolName === 'web_search' ? 'Search the web for ' : 'Search for ') + brief(masked(text(detail.query)) || 'something', 80) }
+    case 'fetch': return { label: 'Open ' + (URL.parse(text(detail.url))?.hostname || 'a page') }
+    case 'sub_agent': return { label: 'Hand off: ' + brief(masked(text(detail.description) || text(detail.subAgentType) || 'a task'), 100) }
+    case 'plan': return { label: 'Make a plan' }
+    default: return { label: brief(text(detail.label) || name, 80) }
+  }
+}
 
 export async function runPaseo(
   id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
@@ -207,7 +264,7 @@ export async function runPaseo(
 
 // Runs one isolated agent in the owner's directory. Nothing is reused, so full access ends with this send.
 export async function runWorkspacePaseo(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress: (text: string) => void,
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress: (text: string, steps?: Step[], plan?: Task[]) => void,
   directory: string, mode: Access,
 ): Promise<Reply> {
   const path = await checkAccess(provider, directory, mode).catch(error => {
@@ -217,7 +274,7 @@ export async function runWorkspacePaseo(
 }
 
 async function runTurn(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string, steps?: Step[], plan?: Task[]) => void,
   session?: Session, stream = false, checkpoint?: RunInput['checkpoint'], work?: { path: string; mode: Access },
 ): Promise<Reply> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
@@ -243,6 +300,8 @@ async function runTurn(
   const step = <T>(work: Promise<T>) => Promise.race([halt.promise, work])
 
   let creating: Promise<unknown> = Promise.resolve()
+  const steps: Step[] = []
+  const plan: Task[] = []
   let sent = false
   let result: Reply | undefined
   let failure: unknown
@@ -284,6 +343,7 @@ async function runTurn(
       agent = await step(created)
     }
     const names = new Set<string>()
+    const calls = new Map<string, Step>()
     let partial = ''
     let message: string | undefined
     await step(agent.timeline.subscribe(({ event }) => {
@@ -291,7 +351,33 @@ async function runTurn(
       if (work && event.type === 'timeline' && item?.type === 'tool_call') {
         const name = item.name?.slice(0,80) || 'a tool'
         if (names.size < 32) names.add(name)
-        if (item.status === 'running') progress?.(`Using ${name}…`)
+        const known = item.callId ? calls.get(item.callId) : undefined
+        if (!known && item.status !== 'running') return
+        // What the agent said before acting is the reason for the action.
+        const said = known ? '' : check(plan, partial)
+        if (said) steps.push({ label: brief(masked(said), 600), state: 'note' })
+        if (!known) partial = ''
+        const entry = known ?? { label: name, state: 'running' as const }
+        // Arguments can arrive after the call starts.
+        Object.assign(entry, describe(name, item.detail), { state: item.status === 'completed'
+          ? typeof item.detail?.exitCode === 'number' && item.detail.exitCode !== 0 ? 'failed' : 'done'
+          : item.status === 'failed' || item.status === 'canceled' ? item.status : 'running' })
+        if (!known) {
+          steps.push(entry)
+          if (item.callId) calls.set(item.callId, entry)
+          if (steps.length > STEPS) steps.shift()
+        }
+        progress?.(item.status === 'running' ? entry.label + '…' : partial || entry.label + '…', steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
+        return
+      }
+      // Agents with a to-do tool report the whole list each time it changes.
+      if (work && event.type === 'timeline' && item?.type === 'todo' && Array.isArray(item.items)) {
+        plan.length = 0
+        for (const { text, completed, status } of item.items.slice(0, PARTS)) {
+          if (typeof text === 'string' && text.trim()) plan.push({ text: brief(masked(text.trim()), 140), state: completed || status === 'completed' ? 'done' : status === 'in_progress' ? 'active' : 'pending' })
+        }
+        advance(plan)
+        progress?.(plan.find(task => task.state === 'active')?.text ?? 'Working…', steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
         return
       }
       observe(event, turn)
@@ -312,6 +398,11 @@ async function runTurn(
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
     result = { text: lastMessage, ...reported(provider, usage) }
     if (work) result.toolCalls = ['Paseo · ' + work.mode, ...names]
+    if (steps.length) result.steps = steps
+    // Checklist lines are read before an action, so the closing part has no later action to tick it. The reply ends it.
+    const open = plan.filter(task => task.state !== 'done')
+    if (open.length === 1 && open[0] === plan.at(-1)) open[0].state = 'done'
+    if (plan.length) result.plan = plan
     if (session) result.session = continuing ? 'continued' : 'new'
     if (session && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
       session.keep({ workspaceId, agentId, updatedAt: final.updatedAt }, id)

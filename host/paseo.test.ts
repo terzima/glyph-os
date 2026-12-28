@@ -281,16 +281,41 @@ test('Paseo delegates only to permitted specialists and combines usage once', as
 })
 
 test('workspace and full access apply to one isolated agent in the chosen folder', async t => {
-  const events = [{ type: 'timeline', item: { type: 'tool_call', name: 'shell', status: 'running' } }, ...done.events]
+  const call = (callId: string, status: string, detail: object) => ({ type: 'timeline', item: { type: 'tool_call', name: 'shell', callId, status, detail } })
+  const command = '# Check the clip length\nffprobe clip.mov --token=synthetic-secret'
+  const events = [
+    { type: 'timeline', item: { type: 'assistant_message', messageId: 'm1', text: 'Checking the clip first.\n\n- [ ] Check the clip\n- [ ] Read the brief --token=synthetic-secret\n- [ ] Report back' } },
+    call('a', 'running', { type: 'shell', command: '' }),
+    call('a', 'running', { type: 'shell', command }),
+    call('a', 'completed', { type: 'shell', command, output: 'private output', exitCode: 0 }),
+    { type: 'timeline', item: { type: 'assistant_message', messageId: 'm2', text: '- [x] Check the  clip\nNow the brief.' } },
+    call('b', 'running', { type: 'read', filePath: '/work/notes/brief.md' }),
+    call('b', 'failed', { type: 'read', filePath: '/work/notes/brief.md' }),
+    ...done.events,
+  ]
   for (const provider of ['codex', 'claude'] as const) for (const mode of ['workspace', 'full'] as const) {
     await t.test(provider + ' ' + mode, async t => {
       const calls = setup(t, { ...done, events })
       const work = join(process.env.HOME!, 'work')
       mkdirSync(work)
       const progress: string[] = []
-      const reply = await runWorkspacePaseo('run-1', provider, 'test', 'Edit it', idle, text => progress.push(text), work, mode)
+      const seen: unknown[] = []
+      const plans: unknown[] = []
+      const reply = await runWorkspacePaseo('run-1', provider, 'test', 'Edit it', idle, (text, steps, plan) => { progress.push(text); if (steps) seen.push(steps); if (plan) plans.push(plan) }, work, mode)
       assert.equal(reply.text, 'Hello')
-      assert.ok(progress.includes('Using shell…'))
+      assert.ok(progress.includes('Check the clip length…'))
+      const steps = [
+        { label: 'Checking the clip first.', state: 'note' },
+        { label: 'Check the clip length', detail: 'ffprobe clip.mov --token=•••', state: 'done' },
+        { label: 'Now the brief.', state: 'note' },
+        { label: 'Read brief.md', detail: '/work/notes/brief.md', state: 'failed' },
+      ]
+      assert.deepEqual(reply.steps, steps)
+      const brief = 'Read the brief --token=•••'
+      assert.deepEqual(plans[0], [{ text: 'Check the clip', state: 'active' }, { text: brief, state: 'pending' }, { text: 'Report back', state: 'pending' }])
+      assert.deepEqual(reply.plan, [{ text: 'Check the clip', state: 'done' }, { text: brief, state: 'active' }, { text: 'Report back', state: 'pending' }])
+      assert.deepEqual(seen.at(-1), steps)
+      assert.deepEqual((seen[1] as object[])[1], { label: 'Check the clip length', detail: 'ffprobe clip.mov --token=•••', state: 'running' })
       assert.deepEqual(reply.toolCalls,['Paseo · ' + mode, 'shell'])
       const log = calls()
       assert.deepEqual(names(log), ['connect', 'workspace', 'agent', 'subscribe', 'send', 'archive agent', 'archive workspace', 'close'])

@@ -6,7 +6,7 @@ import { runAutomatic, addUsage } from './automatic.ts'
 import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { livePrompt, type Delegation, viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
+import { livePrompt, type Delegation, type Step, type Task, viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
 import { runChat } from './cli.ts'
 import type { Frame } from './cut.ts'
 import { FakeProvider, type Evidence, type Provider, type RunInput } from './provider.ts'
@@ -75,9 +75,14 @@ export class Runtime implements Provider {
       return
     }
     let delegations: Delegation[] | undefined
+    let steps: Step[] | undefined
+    let plan: Task[] | undefined
+    const report = (text: string) => {
+      turn.evidence = { state: 'running', text, ...(delegations || steps || plan ? { result: { delegations, steps, plan } } : {}) }
+    }
     const progress = (text: string, jobs?: Delegation[]) => {
       if (jobs) delegations = jobs.map(job => ({ ...job }))
-      turn.evidence = { state: 'running', text, ...(delegations ? { result: { delegations } } : {}) }
+      report(text)
     }
     const ask = async (extra = '', frames: Frame[] = [], round = 0) => {
       const prompt = [input.prompt!, extra, frames.length ? framePrompt(frames) : ''].filter(Boolean).join('\n\n')
@@ -89,7 +94,11 @@ export class Runtime implements Provider {
         const folder = input.execution.personal
           ? await agentWorkspace(join(homedir(),'Glyph OS'), input.execution.folder)
           : await this.projects.workspace(input.execution.folder)
-        return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, progress, folder, input.execution.mode)
+        return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, (text, taken, parts) => {
+          if (taken) steps = taken
+          if (parts?.length) plan = parts
+          report(text)
+        }, folder, input.execution.mode)
       }
       progress('Connecting to Paseo…')
       return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic, input.checkpoint)
@@ -146,7 +155,8 @@ export class Runtime implements Provider {
       turn.evidence = { state: 'completed', text, result }
     }, error => {
       const reason = error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.'
-      turn.evidence = delegations ? { state: 'completed', text: '', result: { delegations, error: reason } }
+      // Completed work stays visible beside the failure.
+      turn.evidence = delegations || steps ? { state: 'completed', text: '', result: { delegations, steps, plan, error: reason } }
         : { state: 'failed', error: reason }
     })
   }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AccessibilityInfo, Platform, ScrollView, TextInput, View, type ScrollViewInstance } from 'react-native'
 import { useDictation, type Speech } from './useDictation'
-import { modelId, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model } from '../contracts'
+import { modelId, providerFor, viaPaseo, type Agent, type Artifact, type Message, type Model, type Step, type Task } from '../contracts'
 import { host, growingInput } from './platform'
 import { Markdown } from './Markdown'
 import { copyText } from './platformClipboard'
@@ -73,7 +73,8 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
             <Bubble key={message.id} testID={`message-${message.id}`} mine={mine} author={mine ? 'You' : agent?.name ?? (providerFor(message.model) ? 'Assistant' : 'Simulated assistant')} text={message.text || (result?.error ? 'Request failed' : status ? '…' : '')}>
               {message.text ? <CopyButton label="Copy message" text={message.text} testID={`copy-${message.id}`} /> : null}
               {meta ? <Txt size={12} tone={live ? 'accent' : 'muted'} testID={`status-${message.id}`} style={{ paddingHorizontal: 4 }}>{meta}</Txt> : null}
-              {result?.toolCalls?.length ? <Txt size={12} tone="muted" testID="tool-receipt">Used {result.toolCalls.join(' · ')}</Txt> : null}
+              {result?.steps?.length ? <Steps id={message.id} steps={result.steps} plan={result.plan} running={message.status === 'running'} access={result.toolCalls?.[0]} />
+                : result?.toolCalls?.length ? <Txt size={12} tone="muted" testID="tool-receipt">Used {result.toolCalls.join(' · ')}</Txt> : null}
               {result?.delegations?.map((job, index) => {
                 const key = message.id + '-' + index
                 const visible = evidence === key
@@ -123,6 +124,50 @@ export function Messages({ messages, pending, agent, offline, empty, projectFor,
 }
 
 const compact = { minHeight: 32, minWidth: 32, paddingHorizontal: 6 }
+const MONO = Platform.select({ web: 'ui-monospace, Menlo, monospace', ios: 'Menlo', default: 'monospace' })
+
+/** Follows a run in plain words: what the agent last said, its plan with ticks, and the exact actions behind a button. */
+function Steps({ id, steps, plan = [], running, access }: { id: string; steps: Step[]; plan?: Task[]; running: boolean; access?: string }) {
+  const colors = useColors()
+  const [open, setOpen] = useState(false)
+  const actions = steps.filter(({ state }) => state !== 'note')
+  const said = steps.findLast(({ state }) => state === 'note')?.label
+  const done = plan.filter(({ state }) => state === 'done').length
+  const count = actions.length + (actions.length === 1 ? ' action' : ' actions')
+  const stage = (state: Step['state']) => state === 'running' ? running ? 'Now' : 'Unconfirmed'
+    : state === 'failed' ? 'Failed' : state === 'canceled' ? 'Stopped' : ''
+  const summary = running || open
+  return (
+    <View testID={'steps-' + id} style={{ width: '100%', maxWidth: '88%', gap: 8, paddingHorizontal: 4 }}>
+      {running && said ? <Txt size={13.5} testID={'steps-said-' + id} numberOfLines={open ? undefined : 4}>{said}</Txt> : null}
+      {summary && plan.length ? <View testID={'plan-' + id} style={{ gap: 4 }}>
+        {plan.map((task, index) => {
+          const now = running && task.state === 'active'
+          return (
+            <View key={index} testID={'task-' + index} accessibilityLabel={(task.state === 'done' ? 'Done: ' : now ? 'In progress: ' : 'To do: ') + task.text} style={{ flexDirection: 'row', gap: 8 }}>
+              <Txt size={13} tone={task.state === 'done' || now ? 'accent' : 'muted'} style={{ width: 14, textAlign: 'center' }}>{task.state === 'done' ? '✓' : now ? '▸' : '○'}</Txt>
+              <Txt size={13} weight={now ? '600' : undefined} tone={task.state === 'done' ? 'muted' : undefined} style={{ flex: 1 }}>{task.text}</Txt>
+            </View>
+          )
+        })}
+      </View> : null}
+      <Button kind="soft" testID={'steps-toggle-' + id} onPress={() => setOpen(!open)} style={[compact, { alignSelf: 'flex-start', paddingHorizontal: 10 }]}
+        label={(running ? [open ? 'Hide details' : 'Show details', count]
+          : [plan.length ? done + ' of ' + plan.length + ' parts done' : '', count, access, open ? 'Hide' : 'Show']).filter(Boolean).join(' · ')} />
+      {open ? steps.map((step, index) => {
+        const word = stage(step.state)
+        return (
+          <View key={index} testID={'step-' + index} style={{ paddingLeft: 10, borderLeftWidth: 1.5, borderColor: word === 'Now' ? colors.accent : colors.line }}>
+            {step.state === 'note' ? <Txt size={12.5} tone="muted">{step.label}</Txt> : <>
+              <Txt size={12.5} weight="500">{step.label}{word ? <Txt size={12} tone={word === 'Now' || word === 'Failed' ? 'accent' : 'muted'}>{' · ' + word}</Txt> : null}</Txt>
+              {step.detail ? <Txt selectable size={11.5} tone="muted" numberOfLines={6} style={{ fontFamily: MONO }}>{step.detail}</Txt> : null}
+            </>}
+          </View>
+        )
+      }) : null}
+    </View>
+  )
+}
 
 function CopyButton({ label, text, testID }: { label: string; text: string; testID: string }) {
   const [outcome, setOutcome] = useState<{ copied: boolean }>()
