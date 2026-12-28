@@ -231,11 +231,11 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
           {tools.filter(([id]) => LOOKUPS.includes(id)).map(([id, { label }]) => permission(id, label))}
           <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
         </Group>
-        {execution.length ? <Group title="Native execution" detail={`Paseo can run tools for ${agent.name}. Project modes apply once. DM modes stay on for ordinary messages on this Mac.`}>
+        {execution.length ? <Group title="Native execution" detail={`Paseo can run tools for ${agent.name}. Project modes apply once. Chat and DM modes stay on for ordinary messages on this Mac.`}>
           <Txt size={13} tone="muted">Choose a project mode per message under Context & access. Workspace runs in the project folder and can change existing files. Full access can run commands and change files anywhere your Mac account can. Use it only in Glyph on the host Mac, with instructions and files you trust.</Txt>
           {localHost ? null : <Txt size={13} testID="execution-local-only">Change these in Glyph on the host Mac.</Txt>}
           {execution.filter(([id]) => !id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
-          <Txt weight="600">Direct messages on this Mac</Txt>
+          <Txt weight="600">Chats and direct messages on this Mac</Txt>
           <Txt size={13} tone="muted">Choose one default or turn both off for Chat. Both use the same agent folder. Attachments, consultations and paired devices stay in Chat. Choose Chat in Context & access to skip execution once.</Txt>
           {execution.filter(([id]) => id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
         </Group> : null}

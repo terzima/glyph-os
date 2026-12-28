@@ -16,7 +16,7 @@ export type Entry = {
   command: Command
   createdAt: number
   /** First message of a new chat, sent once the chat exists. Its ID is fixed up front so a replay cannot send twice. */
-  followUp?: { action?: ToolRequest; consult?: Consultation; confirmedPrompt?: string; id: string; text: string }
+  followUp?: { execution?: Execution; action?: ToolRequest; consult?: Consultation; confirmedPrompt?: string; id: string; text: string }
   /** User messages already in the thread when this was sent. Lets a landed message be recognised before its receipt. */
   seen?: number
   receipt?: Receipt
@@ -168,10 +168,10 @@ export class GlyphClient {
     return this.track(id)
   }
 
-  startChat(model: Model, confirmedPrompt?: string, action?: ToolRequest, agentId?: string, consult?: Consultation): Promise<Receipt> | null {
+  startChat(model: Model, confirmedPrompt?: string, action?: ToolRequest, agentId?: string, consult?: Consultation, execution?: Execution): Promise<Receipt> | null {
     const text = draftText(this.state, NEW_CHAT).trim()
     if (!text) return null
-    const id = this.enqueue({ type: 'create', title: titleFrom(text), model, agentId }, { followUp: { action, consult, id: this.newId(), text, confirmedPrompt } })
+    const id = this.enqueue({ type: 'create', title: titleFrom(text), model, agentId }, { followUp: { action, consult, execution, id: this.newId(), text, confirmedPrompt } })
     this.releaseDraft(NEW_CHAT)
     return this.track(id)
   }
@@ -274,7 +274,7 @@ export class GlyphClient {
           this.update({ notice: 'Chat created. Review the restored draft before sending.' })
         }
       } else {
-        this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, action: entry.followUp.action, consult: entry.followUp.consult, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
+        this.enqueue({ type: 'send', threadId: receipt.threadId, text, model: entry.command.model, action: entry.followUp.action, consult: entry.followUp.consult, execution: entry.followUp.execution, confirmedPrompt: entry.followUp.confirmedPrompt }, { seen: 0 }, sendId)
       }
     }
     this.store.remove(OUTBOX + id)

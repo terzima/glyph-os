@@ -467,12 +467,12 @@ export class Store {
           if (JSON.stringify(memory).length > 16000) throw new CommandError(409, 'Too much active memory. Narrow the scope or revoke unused instructions.')
           const current = state.threads.find(t => t.id === thread.id)
           if (command.execution) {
-            const dm = current?.kind === 'dm'
+            const dm = current?.kind === 'dm' || current?.kind === 'chat'
             const folder = dm ? agent?.id : this.projectFolder(thread.id)
             const grant = dm ? 'dm-' + command.execution : command.execution
             if (!folder || !agent || !viaPaseo(command.model) || !grants.includes(grant) ||
                 selected || consult || (remote && (dm || command.execution === 'full'))) {
-              throw new CommandError(403, 'Choose an authorized Paseo mode without attachments or consultation. DM execution and full access require the host Mac.')
+              throw new CommandError(403, 'Choose an authorized Paseo mode without attachments or consultation. Native chat execution and full access require the host Mac.')
             }
             execution = dm ? { mode:command.execution, folder, personal:true } : { mode:command.execution, folder }
           }

@@ -194,7 +194,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
   const action = pinned[key] && !keep ? undefined : actions[key]
   const pin = (value?: string) => setPinned(now => ({ ...now, [key]: value }))
   const team = teamFor(agent, agents, model)
-  const dm = thread?.kind === 'dm' && !disconnect
+  const dm = thread?.kind !== 'project' && !disconnect
   const nativeModes = (dm || thread?.kind === 'project') && agent && paseo && !action && !consult
     ? (['workspace','full'] as const).filter(mode => agent.tools?.includes(dm ? 'dm-' + mode : mode) && (!disconnect || mode !== 'full')) : []
   const defaultMode = dm ? nativeModes[0] : undefined
@@ -276,7 +276,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
     if (action && !keep) select()
     try {
       if (thread) return await client.send(thread.id, model, confirmedPrompt, history, action, fact, consult, execution)
-      const receipt = await client.startChat(model, confirmedPrompt, action, agent?.id, consult)
+      const receipt = await client.startChat(model, confirmedPrompt, action, agent?.id, consult, execution)
       if (receipt?.threadId) resetNew()
       // Stay put if the person has moved on. The chat is in the list either way.
       if (receipt?.threadId && activeRef.current === NEW_CHAT) open(receipt.threadId)
@@ -557,7 +557,7 @@ function Workspace({ disconnect, client, theme, onTheme, state }: WorkspaceProps
                 onPress={() => setSheet({...sheet,execution:mode,prompt:promptFor(sheet.history,mode)})} />)}
             </View>
             <Txt tone={sheet.execution === 'full' ? 'accent' : 'muted'}>{defaultMode && sheet.execution
-              ? (sheet.execution === 'full' ? 'Can run commands and change files anywhere on this Mac.' : 'Uses the agent folder with provider restrictions.') + ' This is the default for local Paseo DMs until changed in Permissions. Choose Chat for just this message.'
+              ? (sheet.execution === 'full' ? 'Can run commands and change files anywhere on this Mac.' : 'Uses the agent folder with provider restrictions.') + ' This is the default for local Paseo chats and DMs until changed in Permissions. Choose Chat for just this message.'
               : sheet.execution === 'full'
               ? 'This agent can run commands and change files anywhere your Mac account can access. Only allow trusted instructions and files. Access resets after this request.'
               : sheet.execution ? 'Paseo can run tools in the project folder. Changes can affect existing files. Access resets after this request.'
