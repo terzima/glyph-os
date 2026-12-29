@@ -64,6 +64,10 @@ export class Playback {
       file = await openVideo(join(folder, grant.name))
       const size = await this.verify(file, key, grant)
 
+      if (req.url === path + '?download=1') {
+        const filename = encodeURIComponent(grant.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + filename)
+      }
       res.setHeader('Accept-Ranges', 'bytes')
       // No validator is ever sent, so an If-Range cannot match and asks for the whole file.
       const range = req.headers['if-range'] === undefined ? parseRange(req.headers.range, size) : undefined

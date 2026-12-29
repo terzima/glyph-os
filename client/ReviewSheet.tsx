@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { TextInput, View } from 'react-native'
 import type { Approval, Message, Artifact } from '../contracts'
-import { growingInput, host } from './platform'
+import { downloadVideo, growingInput, host } from './platform'
 import { ReviewPlayer, type ReviewPlayerHandle } from './ReviewPlayer'
 import { Button, Sheet, Txt, useColors } from './ui'
 
@@ -50,7 +50,7 @@ export type ReviewSheetProps = {
 type Note = { at: number; text: string }
 
 /** 75.5 becomes 1:15.50. Hundredths separate neighboring frames up to 60 fps. */
-function timestamp(seconds: number) {
+export function timestamp(seconds: number) {
   const total = Math.round(seconds * 100)
   const pad = (value: number) => String(value).padStart(2, '0')
   return `${Math.floor(total / 6000)}:${pad(Math.floor(total / 100) % 60)}.${pad(total % 100)}`
@@ -126,6 +126,7 @@ export function ReviewSheet({ usage, narrow, name, url, onClose, onInsert, onRev
       <View style={row}>
         {media === 'failed' ? <Button kind="soft" label="Try again" testID="review-retry" onPress={retry} />
           : draft ? null : <Button kind="soft" icon="plus" label="Comment here" testID="review-comment" disabled={media !== 'ready'} onPress={comment} />}
+        {media === 'failed' ? null : <Button label="Download MP4" testID="review-download" onPress={() => void downloadVideo(url + '?download=1', name)} />}
         {host ? <Button label="Show in Finder" tone="muted" testID="review-reveal" onPress={onReveal} /> : null}
       </View>
 

@@ -37,6 +37,20 @@ async function setup(t: TestContext) {
   return { drive, write, run, results }
 }
 
+test('a pasted call needs a clean retry and Library matches are delivered before the answer', async t => {
+  const { write, run, results } = await setup(t)
+  write('Draft-test.mp4', 'video')
+  const call = 'GLYPH_TOOL\n{"id":"library","args":{"query":"Draft-"}}'
+  const mixed = 'Looking now.\n\n' + call
+  const rejected = await run([mixed, mixed], ['inventory'])
+  assert.match(rejected.answer.error!, /No action taken/)
+  assert.equal(rejected.answer.toolCalls, undefined)
+  const { prompts, answer } = await run([mixed, call, 'Found it'], ['inventory'])
+  assert.equal(results(prompts[2]!)[0].result.files[0].name, 'Draft-test.mp4')
+  assert.deepEqual(answer.toolCalls, ['Library search'])
+  assert.equal(answer.text, 'Found it')
+})
+
 test('a DM reports enabled editing separately from the tools it can call without footage', async t => {
   const { run } = await setup(t)
   const grants = ['knowledge','inventory','suggestMemory','projectMedia','cut']
@@ -134,7 +148,7 @@ async function saved(t: TestContext, sources: string[], references: string[] = [
     })
     return { answer, prompts, rounds, briefs }
   }
-  return { folder, assets, run }
+  return { folder, assets, run, base, library }
 }
 
 test('saved project documents need both grants and never reach a specialist', async t => {
@@ -205,6 +219,7 @@ test('a saved project cut makes one new draft with separate call numbers', { ski
   assert.match(prompts[3]!, /Reference videos/)
   assert.deepEqual(answer.toolCalls, ['Read documents', 'Analyze footage', 'Make a draft'])
   assert.equal(answer.inputTokens, 20)
+  assert.match(answer.text, /1080 × 1080 · square · 30 fps · H.264/)
   assert.deepEqual(answer.artifact!.sources, [assets.files[0]])
   assert.deepEqual(answer.artifact!.references, assets.references)
   const { name } = answer.artifact!
@@ -224,7 +239,7 @@ test('Application tools create new drafts and propose preferences without overwr
   const projectFolder = crypto.randomUUID()
   const proposals:string[] = []
   const run = (text:string, delegated=false) => runAutomatic(root,new Library(root,false),
-    {agent:'lola',remote:false,projectFolder,propose:value=>proposals.push(value),delegated},
+    {agent:'lola',remote:false,projectFolder,propose:value=>{ proposals.push(value) },delegated},
     ['projectNotes','suggestMemory'],signal,()=>{},async prompt=>({text:prompt.includes('GLYPH_TOOL')?text:'No access'}))
   const save = (text:string) => project('save',{name:'Draft.md',text})
   assert.deepEqual((await run(save('First'))).toolCalls,['Project draft'])
@@ -234,4 +249,111 @@ test('Application tools create new drafts and propose preferences without overwr
   assert.equal((await run(proposal,true)).text,'No access')
   await run(proposal)
   assert.deepEqual(proposals,['Short captions'])
+})
+
+test('recall needs its grant, stays with the lead and blocks later delegation', async t => {
+  const { drive } = await setup(t)
+  const request = 'GLYPH_TOOL\n{"id":"chat/recall","args":{"query":"Cut B"}}'
+  const delegate = 'GLYPH_TOOL\n' + JSON.stringify({ id: 'delegate', args: { tasks: [{ agent: 'stella', brief: 'PRIVATE CHAT' }] } })
+  const peer: Agent = { id: 'stella', name: 'Stella', role: 'Marketing', avatar: '📣' }
+  const run = async (grants: string[], replies: string[], delegated = false) => {
+    let searches = 0, briefs = 0
+    const access = { agent: 'lola', remote: false, delegated, team: [{ peer, model: 'paseo/claude/test' as const }],
+      recall: () => { searches++; return { matches: [], incomplete: false } } }
+    const answer = await runAutomatic(drive, new Library(drive, false), access, grants, signal, () => {},
+      async (_, round) => ({ text: replies[round]! }), async () => { briefs++; return { text: 'Advice' } })
+    return { answer, searches, briefs }
+  }
+  assert.equal((await run([], [request])).searches, 0)
+  assert.equal((await run(['recall'], [request], true)).searches, 0)
+  await assert.rejects(run(['delegate/stella'], [request]), { status: 403 })
+  const lead = await run(['recall', 'delegate/stella'], [request, delegate, 'Done'])
+  assert.deepEqual([lead.answer.text, lead.searches, lead.briefs], ['Done', 1, 0])
+})
+
+test('native tools return data to one connected agent, keep the draft and expire with the turn', {skip,timeout:30000}, async t => {
+  const {Client,StreamableHTTPClientTransport} = await import('@modelcontextprotocol/client')
+  const {base, library, assets, folder} = await saved(t,['Original.mp4'])
+  const preferences:string[] = []
+  let url = ''
+  const answer = await runAutomatic(base, library, {agent:'lola',remote:false,assets,
+    savePreference:text=>{preferences.push(text);return 'saved'}},
+    ['inventory','saveMemory','projectMedia','cut'],signal,()=>{},async (prompt,round,connection)=>{
+      assert.equal(round,0)
+      assert.doesNotMatch(prompt,/GLYPH_TOOL/)
+      assert.ok(connection)
+      url = connection.url
+      assert.equal((await fetch(url,{headers:{Origin:'https://example.org'}})).status,404)
+      const client = new Client({name:'fixture',version:'1.0.0'})
+      await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+      try {
+        assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name).sort(),['library','memory_propose','project_cut','project_render'])
+        const call = async (name:string,args:Record<string,unknown>) => {
+          const reply = await client.callTool({name,arguments:args})
+          assert.ok(!reply.isError,JSON.stringify(reply.content))
+          return JSON.stringify(reply.content)
+        }
+        assert.match(await call('memory_propose',{text:'Remember short hooks'}),/Saved for this agent/)
+        assert.match(await call('project_cut',{sources:[1]}),/Numbered sources/)
+        assert.match(await call('project_render',{plan:{aspect:'vertical',clips:[{source:1,start:0,end:0.5}]}}),/Saved Draft-/)
+      } finally {await client.close()}
+      return {text:'Your cut is ready.',inputTokens:13}
+    },undefined,undefined,true)
+  assert.deepEqual(preferences,['Remember short hooks'])
+  assert.ok(answer.artifact?.revision)
+  assert.ok(existsSync(join(folder,answer.artifact.name)))
+  assert.match(answer.text,/Your cut is ready.*Saved Draft-/s)
+  assert.equal(answer.inputTokens,13)
+  await assert.rejects(fetch(url))
+})
+
+test('native search stays scoped and a confirmed preference survives loss of the final answer', async t => {
+  const {Client,StreamableHTTPClientTransport} = await import('@modelcontextprotocol/client')
+  const {base, library} = await saved(t,['Draft-test.md'])
+  const savedTexts:string[] = []
+  const answer = await runAutomatic(base,library,{agent:'lola',remote:false,
+    savePreference:text=>{savedTexts.push(text);return 'saved'}},['inventory','saveMemory'],signal,()=>{},
+    async (_prompt,_round,connection)=>{
+      assert.ok(connection)
+      const client = new Client({name:'fixture',version:'1.0.0'})
+      await client.connect(new StreamableHTTPClientTransport(new URL(connection.url)))
+      try {
+        const search = await client.callTool({name:'library',arguments:{query:'Draft-'}})
+        assert.match(JSON.stringify(search.content),/Draft-test.md/)
+        const forbidden = await client.callTool({name:'project_render',arguments:{}})
+        assert.ok(forbidden.isError)
+        const preference = {name:'memory_propose',arguments:{text:'Keep it short'}}
+        await client.callTool(preference)
+        await client.callTool(preference)
+      } finally {await client.close()}
+      throw new Error('disconnected')
+    },undefined,undefined,true)
+  assert.deepEqual(savedTexts,['Keep it short'])
+  assert.match(answer.text,/disconnected.*Saved for this agent/s)
+  assert.deepEqual(answer.toolCalls,['Library search','Agent preference'])
+})
+
+test('Paseo reviews the cut it just made in the same turn and only with the frame grant', {skip,timeout:30000}, async t => {
+  const {Client,StreamableHTTPClientTransport} = await import('@modelcontextprotocol/client')
+  const {base, library, assets} = await saved(t,['Original.mp4'])
+  const answer = await runAutomatic(base,library,{agent:'lola',remote:false,assets},
+    ['projectMedia','cut','reviewFrames'],signal,()=>{},async (_prompt,_round,connection)=>{
+      assert.ok(connection)
+      const client = new Client({name:'fixture',version:'1.0.0'})
+      await client.connect(new StreamableHTTPClientTransport(new URL(connection.url)))
+      try {
+        const call = (name:string,args:Record<string,unknown>) => client.callTool({name,arguments:args})
+        await call('project_cut',{sources:[1]})
+        await call('project_render',{plan:{aspect:'vertical',clips:[{source:1,start:0,end:0.5}]}})
+        const review = await call('project_review',{times:[0.1],detail:'captions'})
+        assert.ok(review.content[1].type === 'image' && review.content[1].mimeType === 'image/png')
+        assert.deepEqual(review.content.map(item=>item.type),['text','image'])
+        assert.match(JSON.stringify(review.content[0]),/1080×1920.*160×120/s)
+      } finally {await client.close()}
+      return {text:'Checked both frames.'}
+    },undefined,undefined,true)
+  assert.ok(answer.artifact?.revision)
+  assert.match(answer.toolCalls!.at(-1)!,/Compared .*1 frame pair/)
+  assert.doesNotMatch(JSON.stringify(answer),/image\/jpeg/)
+  assert.doesNotMatch(JSON.stringify(answer),/image\/png/)
 })

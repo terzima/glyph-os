@@ -1,5 +1,5 @@
 // Native build. The web build uses platform.web.ts; both export the same names.
-import { AppState } from 'react-native'
+import { AppState, Linking } from 'react-native'
 import type { Host, KeyValueStore } from './connection'
 
 export const host: Host | null = null
@@ -25,3 +25,7 @@ export function onForeground(callback: () => void) {
 export function applyTheme(_background: string, _dark: boolean) {}
 
 export const growingInput: object = {}
+
+export async function downloadVideo(url: string, _name: string) {
+  await Linking.openURL(url)
+}

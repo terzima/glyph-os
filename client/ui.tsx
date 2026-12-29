@@ -23,7 +23,7 @@ export function Txt({ tone = 'ink', size = 14, weight = '400', style, ...props }
   return <Text {...props} style={[{ color: colors[tone], fontSize: size, lineHeight: Math.round(size * 1.5), fontWeight: weight }, style]} />
 }
 
-export type IconName = 'plus' | 'close' | 'back' | 'up' | 'down' | 'mic' | 'stop' | 'settings' | 'forward' | 'copy' | 'check'
+export type IconName = 'sidebar' | 'folder' | 'plus' | 'close' | 'back' | 'up' | 'down' | 'mic' | 'stop' | 'settings' | 'forward' | 'copy' | 'check'
 export function Icon({ name, color, size = 18 }: { name: IconName; color: string; size?: number }) {
   const bar = (width: number, rotate = '0deg', extra: ViewStyle = {}) => (
     <View style={[{ position: 'absolute', width, height: 1.8, borderRadius: 1, backgroundColor: color, transform: [{ rotate }] }, extra]} />
@@ -32,6 +32,12 @@ export function Icon({ name, color, size = 18 }: { name: IconName; color: string
     <View style={[{ position: 'absolute', width: size * 0.45, height: size * 0.45, borderLeftWidth: 1.8, borderTopWidth: 1.8, borderColor: color, transform: [{ rotate }] }, extra]} />
   )
   const shapes: Record<IconName, ReactNode> = {
+    sidebar: <View style={{width:size,height:size*.83,borderRadius:3,borderWidth:1.5,borderColor:color}}>
+      <View style={{width:size*.32,height:'100%',borderRightWidth:1.5,borderColor:color}} />
+    </View>,
+    folder: <View style={{width:size,height:size*.68,borderWidth:1.5,borderColor:color,borderRadius:3,marginTop:3}}>
+      <View style={{position:'absolute',top:-4,left:-1,width:size*.47,height:3,borderTopLeftRadius:2,borderTopRightRadius:2,backgroundColor:color}} />
+    </View>,
     plus: <>{bar(size * 0.75)}{bar(size * 0.75, '90deg')}</>,
     close: <>{bar(size * 0.75, '45deg')}{bar(size * 0.75, '-45deg')}</>,
     back: chevron('-45deg', { left: size * 0.34 }),

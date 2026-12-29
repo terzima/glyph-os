@@ -1,3 +1,4 @@
+import { rankedNotes } from '../contracts/rankedNotes'
 import { useEffect, useRef, useState } from 'react'
 import { TextInput, View } from 'react-native'
 import type { GlyphClient } from './connection'
@@ -5,16 +6,6 @@ import { Button, Txt, useColors } from './ui'
 
 type Note = { path: string; text: string }
 type Source = Awaited<ReturnType<GlyphClient['mcpTools']>>[number]
-
-function rankedNotes(raw: string, project: string): Note[] {
-  const { results } = JSON.parse(raw)
-  if (!Array.isArray(results)) throw Error('Unexpected Basic Memory response.')
-  return results.slice(0, 5).flatMap(hit => {
-    const body = hit?.matched_chunk || hit?.content
-    if (typeof body !== 'string' || !body.trim() || typeof hit.file_path !== 'string') return []
-    return [{ path: project + '/' + hit.file_path, text: body.slice(0, 3400) }]
-  })
-}
 
 export function Knowledge({ client, threadId, review }: {
   client: GlyphClient; threadId?: string; review(text: string): void
@@ -61,10 +52,10 @@ export function Knowledge({ client, threadId, review }: {
     <Txt tone="muted">Review a copy before adding it to memory. Later file changes won’t change saved instructions.</Txt>
     <TextInput testID="knowledge-query" aria-label="Search notes" placeholder="Search notes" placeholderTextColor={colors.muted}
       style={{ backgroundColor: colors.soft, color: colors.ink, borderRadius: 10, padding: 12, fontSize: 16 }}
-      maxLength={200} value={query} onChangeText={setQuery} onSubmitEditing={() => void search()} />
+      maxLength={200} value={query} onChangeText={setQuery} onSubmitEditing={() => void search(query.trim() && sources.length === 1 ? sources[0] : undefined)} />
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
       <Button kind="soft" label="Search folder" onPress={() => void search()} />
-      {sources.map(s => <Button key={s.id} kind="soft" label={'Basic Memory · ' + s.project}
+      {sources.map(s => <Button key={s.id} kind="soft" label={s.project === 'shared' ? 'Shared brain' : 'Basic Memory · ' + s.project}
         disabled={!query.trim()} onPress={() => void search(s)} />)}
     </View>
     {!sources.length && <Txt size={13} tone="muted">For ranked search, connect a Basic Memory project to this agent on the Mac.</Txt>}

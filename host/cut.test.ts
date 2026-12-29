@@ -76,7 +76,9 @@ test('trims, orders, fits and publishes with an edit list', { skip }, async () =
   assert.ok(peak(name, 1.7, 0.3) > 1000)
 
   const edits = name.replace('.mp4', '.json')
-  assert.deepEqual(JSON.parse(readFileSync(join(folder, edits), 'utf8')), {
+  const { audioCheck, ...saved } = JSON.parse(readFileSync(join(folder, edits), 'utf8'))
+  assert.match(audioCheck, /^Audio check: /)
+  assert.deepEqual(saved, {
     version: 1, output: name, aspect: 'vertical', width: 1080, height: 1920, fps: 30, duration: 2.1,
     clips: [
       { file: 'wide.mov', start: 1.2, end: 1.8, at: 0 },
@@ -109,6 +111,11 @@ test('cuts inside a long unchanged frame and converts HDR', { skip }, async () =
   const [red, green, blue] = pixel(name, 1.5, 956, 536)
   assert.ok(Math.max(red, green, blue) - Math.min(red, green, blue) < 8 && red > 60 && red < 220, `${[red, green, blue]}`)
   assert.equal(streams(name).video.color_transfer, 'bt709')
+  const contrast = await renderCut(folder, ['hdr.mov'], {
+    aspect: 'landscape', hlgLook: 'contrast', clips: [{ source: 1, start: 0, end: 1 }],
+  }, signal)
+  assert.ok(pixel(contrast.name, 0.5, 956, 536)[0] < red)
+  assert.equal(JSON.parse(readFileSync(join(folder, contrast.name.replace('.mp4', '.json')), 'utf8')).hlgLook, 'contrast')
 })
 
 test('samples small stills that match their timestamps', { skip }, async () => {
@@ -190,6 +197,13 @@ test('cancelling stops the encoder and removes partial work', { skip }, async ()
   assert.ok(!execFileSync('/bin/ps', ['-axo', 'args='], { encoding: 'utf8' }).includes(work))
 })
 
+test('optional loudness target applies to the exported mix', { skip }, async () => {
+  const plan = { aspect: 'landscape', clips: [{ source: 1, start: 0, end: 1 }] }
+  await assert.rejects(renderCut(folder, ['wide.mov'], { ...plan, targetLufs: 0 }, signal), { status: 400 })
+  const result = await renderCut(folder, ['wide.mov'], { ...plan, targetLufs: -16 }, signal)
+  assert.ok(Math.abs(Number(result.audioCheck.match(/(-[0-9.]+) LUFS/)?.[1]) + 16) < 1, result.audioCheck)
+})
+
 test('timed text appears and clears on the output timeline', { skip }, async () => {
   const overlays = [
     { kind: 'title', text: 'Title & <text>', start: 0.2, end: 0.6 },
@@ -197,7 +211,7 @@ test('timed text appears and clears on the output timeline', { skip }, async () 
   ]
   const plan = { aspect: 'vertical', clips: [{ source: 1, start: 0, end: 1 }], overlays }
   ffmpeg('-i', 'wide.mov', '-vn', '-c:a', 'pcm_s16le', 'bed.wav')
-  const { name } = await renderCut(folder, ['flat.mp4'], { ...plan, musicVolume: 0.2 }, signal, 'bed.wav')
+  const { name } = await renderCut(folder, ['flat.mp4'], { ...plan, musicVolume: 0.2 }, signal, ['bed.wav'])
   assert.ok(peak(name, 0.1, 0.4) > 100, 'the silent video picked up the attached track')
   await assert.rejects(renderCut(folder, ['wide.mov'], { ...plan, musicVolume: 0.2 }, signal), { status: 400 })
   const visible = (at: number, y: number) => ffmpeg('-ss', String(at), '-i', name, '-frames:v', '1',
@@ -206,4 +220,101 @@ test('timed text appears and clears on the output timeline', { skip }, async () 
     [[false, false], [true, true], [false, false]])
   assert.deepEqual(JSON.parse(readFileSync(join(folder, name.replace('.mp4', '.json')), 'utf8')).overlays, overlays)
   await assert.rejects(renderCut(folder, ['wide.mov'], { ...plan, overlays: [...overlays, overlays[0]] }, signal), { status: 400 })
+})
+
+for (const noise of [8, 24]) test(`high quality keeps more detail with and without titles at noise level ${noise}`, { skip }, async () => {
+  ffmpeg('-f', 'lavfi', '-i', `testsrc2=s=1080x1080:r=30:d=1,noise=alls=${noise}:allf=t:all_seed=1,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0', `detail-${noise}.mp4`)
+  const base = { aspect: 'square', clips: [{ source: 1, start: 0, end: 1 }] }
+  // Mean squared luma error over the lower part of the frame, which the title leaves clear.
+  const lower = (file: string) => ffmpeg('-i', file, '-vf', 'crop=1080:600:0:480,format=gray', '-f', 'rawvideo', '-')
+  const expected = lower(`detail-${noise}.mp4`)
+  const error = (name: string) => {
+    const actual = lower(name)
+    assert.equal(actual.length, expected.length)
+    return actual.reduce((sum, value, index) => sum + (value - expected[index]) ** 2, 0) / actual.length
+  }
+  const saved = (name: string) => JSON.parse(readFileSync(join(folder, name.replace('.mp4', '.json')), 'utf8')).quality
+  for (const extra of [{}, { overlays: [{ kind: 'title', text: 'Sharp', start: 0, end: 1 }] }]) {
+    const normal = await renderCut(folder, [`detail-${noise}.mp4`], { ...base, ...extra }, signal)
+    const high = await renderCut(folder, [`detail-${noise}.mp4`], { ...base, ...extra, quality: 'high' }, signal)
+    const [before, after] = [error(normal.name), error(high.name)]
+    assert.ok(after < before * 0.8, `error ${after} is not clearly below ${before}`)
+    assert.deepEqual([saved(normal.name), saved(high.name)], [undefined, 'high'])
+    assert.match(high.videoCheck, /high quality/)
+    const { video } = streams(high.name)
+    assert.deepEqual([video.width, video.height, video.nb_frames, video.pix_fmt], [1080, 1080, '30', 'yuv420p'])
+    assert.ok(video.level <= 40, `level ${video.level}`)
+  }
+  for (const quality of ['max', 'normal', true]) await assert.rejects(renderCut(folder, [`detail-${noise}.mp4`], { ...base, quality }, signal), { status: 400 })
+})
+
+test('ink graphics move over the picture under the captions, and sound cues land on time', { skip }, async () => {
+  ffmpeg('-f', 'lavfi', '-i', 'color=lime:s=540x960:r=30:d=3', ...x264, 'green.mp4')
+  ffmpeg('-f', 'lavfi', '-i', 'sine=600:d=0.2,volume=6', 'hit.wav')
+  ffmpeg('-f', 'lavfi', '-i', 'sine=200:d=4', 'low.mp3')
+  const graphics = [
+    { kind: 'card', text: '<b>Hello</b>', start: 0.5, end: 1.2, y: 0.3, height: 0.2, enter: 'from-left', exit: 'to-right' },
+    { kind: 'sketch', start: 0.5, end: 1.2, x: 0.5, y: 0.6, width: 0.8, height: 0.1, stroke: 40, color: 'red', enter: 'draw', strokes: [[[0, 0.5], [1, 0.5]]] },
+    { kind: 'wipe', start: 1.4, end: 2, paper: 'blue' },
+    { kind: 'page', start: 2.2, end: 3, paper: 'red', enter: 'none' },
+  ]
+  const sounds = [{ sound: 1, at: 0.5, volume: 1 }, { sound: 1, at: 1.7, volume: 0.5 }, { sound: 2, at: 1.7, from: 1, duration: 0.6, volume: 1, fadeOut: 0.2 }]
+  const plan = { aspect: 'vertical', clips: [{ source: 1, start: 0, end: 3 }], graphics, sounds, overlays: [{ kind: 'caption', text: 'MMMMMM', start: 2.2, end: 3 }] }
+  const result = await renderCut(folder, ['green.mp4'], plan, signal, ['hit.wav', 'low.mp3'])
+  const { name } = result
+  assert.match(result.audioCheck, /^Audio check: .*LUFS/)
+  assert.equal(streams(name).video.nb_frames, '90')
+
+  const green = [0, 255, 0]
+  const at = (time: number, x: number, y: number) => pixel(name, time, x, y)
+  near(at(0.4, 536, 1150), green)
+  // The ink reaches the left end of the line before the right end.
+  const inked = (time: number, x: number) => Math.max(...[1130, 1140, 1150, 1160].map(y => at(time, x, y)[0])) > 120
+  assert.deepEqual([inked(0.63, 160), inked(0.63, 900), inked(1.1, 900)], [true, false, true])
+  near(at(0.95, 140, 430), [243, 234, 214])
+  near(at(1.3, 140, 430), green)
+  for (const [x, y] of [[10, 10], [1060, 10], [536, 956], [10, 1900], [1060, 1900]]) near(at(1.7, x, y), [84, 132, 173])
+  near(at(2.1, 536, 956), green)
+  near(at(2.6, 536, 300), [207, 84, 67])
+  const caption = ffmpeg('-ss', '2.6', '-i', name, '-frames:v', '1', '-vf', 'crop=600:100:240:1430', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')
+  assert.ok(caption.some(value => value > 230), 'the caption stays above the page')
+
+  assert.ok(peak(name, 0, 0.45) < 50)
+  assert.ok(peak(name, 0.52, 0.15) > 5000)
+  assert.ok(peak(name, 0.8, 0.8) < 50)
+  assert.ok(peak(name, 1.72, 0.15) > peak(name, 1.95, 0.1) && peak(name, 1.95, 0.1) > 1000, 'two layers play together, then one')
+  assert.ok(peak(name, 2.4, 0.5) < 50)
+
+  const edits = JSON.parse(readFileSync(join(folder, name.replace('.mp4', '.json')), 'utf8'))
+  assert.equal(edits.audioCheck, result.audioCheck)
+  assert.deepEqual(edits.sounds.map((sound: any) => [sound.file, sound.at, sound.from, sound.duration, sound.volume, sound.fadeOut]),
+    [['hit.wav', 0.5, 0, 0.2, 1, 0], ['hit.wav', 1.7, 0, 0.2, 0.5, 0], ['low.mp3', 1.7, 1, 0.6, 1, 0.2]])
+  // The saved settings are themselves a valid plan, which is what a revision sends back.
+  const { graphics: saved } = edits
+  const again = await renderCut(folder, ['green.mp4'], { ...plan, sounds: [], graphics: saved }, signal)
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, again.name.replace('.mp4', '.json')), 'utf8')).graphics, saved)
+})
+
+test('refuses graphics and sound cues it cannot honor', { skip }, async () => {
+  writeFileSync(join(folder, 'fake.mp3'), 'not audio')
+  const files = readdirSync(folder).sort()
+  const base = { aspect: 'square', clips: [{ source: 1, start: 0, end: 1 }] }
+  const refuse = (extra: object, code: number, message: RegExp) =>
+    assert.rejects(renderCut(folder, ['flat.mp4'], { ...base, ...extra }, signal, ['hit.wav', 'fake.mp3']), status(code, message), JSON.stringify(extra).slice(0, 200))
+  const mark = { kind: 'circle', start: 0, end: 0.5 }
+  for (const change of [{ kind: 'html' }, { kind: 'toString' }, { kind: undefined }, { start: -1 }, { end: 0.1 }, { end: 2 }, { x: 1.5 }, { width: NaN }, { rotate: '9' },
+    { color: '#fff' }, { paper: 'constructor' }, { enter: 'spin' }, { text: 'Hi' }, { script: 'alert(1)' }, { strokes: [[[0, 0], [1, 1]]] },
+    { kind: 'card' }, { kind: 'card', text: 'x'.repeat(91) }, { kind: 'card', text: 'Hi', color: 'white', paper: 'white' }, { kind: 'wipe', enter: 'pop' },
+    { kind: 'sketch' }, { kind: 'sketch', strokes: [[[0, 0]]] }, { kind: 'sketch', strokes: [[[0, 0], [2, 0]]] }]) {
+    await refuse({ graphics: [{ ...mark, ...change }] }, 400, /^Graphic 1/)
+  }
+  await refuse({ graphics: Array(41).fill(mark) }, 400, /at most 40/)
+  for (const change of [{ sound: 0 }, { sound: 3 }, { sound: 'hit.wav' }, { at: -1 }, { at: 1.5 }, { at: 1 }, { from: 5 }, { duration: 3 }, { volume: 2 }, { url: 'x' }]) {
+    await refuse({ sounds: [{ sound: 1, at: 0, ...change }] }, 400, /^Sound cue 1/)
+  }
+  await refuse({ sounds: Array(61).fill({ sound: 1, at: 0 }) }, 400, /at most 60/)
+  await refuse({ sounds: [{ sound: 2, at: 0 }] }, 422, /^Sound cue 1/)
+  await refuse({ musicVolume: 0.2, musicSound: 3 }, 400, /^Music/)
+  assert.deepEqual(readdirSync(folder).sort(), files)
 })

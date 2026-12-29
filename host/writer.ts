@@ -2,6 +2,7 @@
 import { join } from 'node:path'
 import { parentPort, workerData } from 'node:worker_threads'
 import { homedir } from 'node:os'
+import { Portable } from './portable.ts'
 import { Profiles, ProfileError } from './profiles.ts'
 import { personal, Runtime } from './runtime.ts'
 import type { Memory } from '../contracts/index.ts'
@@ -19,10 +20,32 @@ const store = new Store(join(directory, 'glyph.sqlite'), new Runtime(directory, 
 // The index is a copy of saved memory, so a damaged one never outlives a restart or stops the host.
 try { store.rebuildMemorySearch() } catch (error) { console.error(error) }
 
+const portable = new Portable({
+  directory, agents: profiles.root,
+  projects: personal(directory) ? join(homedir(), 'Glyph OS', 'Projects') : join(directory, 'projects'),
+}, () => {
+  const state = store.snapshot()
+  const folders = new Map(state.threads.flatMap(thread => {
+    const folder = store.projectFolder(thread.id)
+    return folder ? [[thread.id, folder] as const] : []
+  }))
+  return { state, folders }
+})
+
+// Streamed text changes the saved revision many times a second. Only settled runs and new memory matter to the copies.
+const activity = () => JSON.stringify([
+  store.db.prepare('SELECT count(*) AS total FROM memories').get(),
+  store.db.prepare("SELECT phase, count(*) AS total FROM runs WHERE phase <> 'done' GROUP BY phase ORDER BY phase").all(),
+])
+let seen = ''
+
 let timer: NodeJS.Timeout | undefined
 function pump() {
   clearTimeout(timer)
   const delay = store.pump()
+  const now = activity()
+  if (now !== seen) portable.request()
+  seen = now
   if (delay !== null) timer = setTimeout(pump, delay)
 }
 
@@ -45,13 +68,19 @@ function handle(request: Exclude<Request, { type: 'close' }>): Reply {
 port.on('message', (request: Request) => {
   if (request.type === 'close') {
     clearTimeout(timer)
+    portable.close()
     store.close()
     port.close()
     return
   }
-  port.postMessage(handle(request))
+  const reply = handle(request)
+  port.postMessage(reply)
+  const saved = request.type === 'command' ? (request.body as { type?: unknown } | null)?.type !== 'draft'
+    : request.type === 'memory-import' && request.plan !== undefined
+  if (saved && reply.status === 200) portable.request()
   if (request.type === 'command') pump()
 })
 
 pump()
+portable.request()
 port.postMessage('ready')

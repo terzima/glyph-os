@@ -29,7 +29,7 @@ async function setup(t: TestContext) {
   const pick = (name: string) => [{ name, revision: files.find(f => f.name === name)!.revision! }]
   const asked: { extra: string; frames: Frame[] }[] = []
   return {
-    folder, asked, pick,
+    folder, asked, library, pick,
     action: { tool: 'cut', library: id, files: pick('Footage.mp4'), references: pick('Inspiration.mp4') } as ToolRequest,
     run: (request: ToolRequest, text = plan(1), during = () => {}, grants?: string[]) => runTool(library, request, signal, () => {}, async (extra, frames) => {
       asked.push({ extra, frames })
@@ -103,4 +103,37 @@ test('a reference changed while the model works stops the render', { skip, timeo
   assert.deepEqual(readdirSync(folder), before)
   await assert.rejects(run(action), { status: 409 })
   assert.equal(asked.length, 1)
+})
+
+test('graphics and layered sounds survive a revision, and a missing sound is reported', { skip, timeout: 60_000 }, async t => {
+  const { action, asked, folder, library, run } = await setup(t)
+  for (const [name, tone] of [['whoosh.wav', 300], ['thud.wav', 90], ['bed.wav', 500]] as const) {
+    execFileSync(`${bin}/ffmpeg`, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', `sine=${tone}:d=0.3`, join(folder, name)])
+  }
+  const { files } = await library.info()
+  const pick = (...names: string[]) => names.map(name => ({ name, revision: files.find(f => f.name === name)!.revision! }))
+  const edit = { ...JSON.parse(plan(1)), quality: 'high', graphics: [{ kind: 'card', text: 'Hello', start: 0, end: 0.5 }],
+    sounds: [{ sound: 1, at: 0.1 }, { sound: 2, at: 0.2, volume: 0.3 }], musicSound: 3, musicVolume: 0.1 }
+  const first = await run({ ...action, references: undefined, files: pick('whoosh.wav', 'Footage.mp4', 'thud.wav', 'bed.wav') }, JSON.stringify(edit))
+  assert.equal(first.error, undefined)
+  assert.match(first.text, /Audio check: /)
+  assert.ok(asked[0].extra.includes('{"sound":2,"name":"thud.wav","seconds":0.3}'))
+
+  // Selected in another order and without one file, so numbers must follow the saved names.
+  const { name, revision, edits } = first.artifact!
+  await run({ ...action, references: undefined, baseline: { name, revision: revision!, edits: edits! }, files: pick('Footage.mp4', 'bed.wav', 'thud.wav') })
+  const prior = JSON.parse(asked[1].extra.split('\n').find(line => line.startsWith('{"aspect"'))!)
+  assert.deepEqual(prior.sounds.map((cue: any) => [cue.sound, cue.at, cue.volume]), [[2, 0.2, 0.3]])
+  assert.deepEqual([prior.musicSound, prior.musicVolume, prior.graphics[0].text], [1, 0.1, 'Hello'])
+  assert.equal(prior.quality, 'high')
+  assert.match(asked[1].extra, /1 earlier sound or music entries were removed/)
+})
+
+test('automatic requests share frames only when making a draft', { skip }, async t => {
+  const { action, asked, run } = await setup(t)
+  const request: ToolRequest = { ...action, tool: 'auto', visuals: true, references: undefined }
+  await assert.rejects(run(request, '', undefined, ['analyze']), { status: 403 })
+  assert.equal(asked.length, 0)
+  await run(request, 'A question first.', undefined, ['cut'])
+  assert.equal(asked[0].frames.length, 2)
 })

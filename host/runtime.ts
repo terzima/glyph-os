@@ -6,8 +6,9 @@ import { runAutomatic, addUsage } from './automatic.ts'
 import { runTool } from './tools.ts'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { livePrompt, type Delegation, type Step, type Task, viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
+import { framesAllowed, livePrompt, type Delegation, type Step, type Task, viaPaseo, modelId, providerFor, type TurnResult } from '../contracts/index.ts'
 import { runChat } from './cli.ts'
+import type { Connection } from './turnMcp.ts'
 import type { Frame } from './cut.ts'
 import { FakeProvider, type Evidence, type Provider, type RunInput } from './provider.ts'
 
@@ -57,21 +58,24 @@ export class Runtime implements Provider {
   }
 
   launch(id: string, input: RunInput) {
-    const session = input.threadId && this.enabled ? this.sessions.take(input.threadId, input.continuation) : undefined
+    // Only plain and automatic turns continue. Any other turn in the thread ends its session.
+    const next = input.action || input.specialist || input.execution || !viaPaseo(input.model) ? undefined : input.continuation
+    const session = input.threadId && this.enabled ? this.sessions.take(input.threadId, next) : undefined
     const provider = providerFor(input.model)
     if (!provider) {
+      session?.drop()
       if (!this.demo) throw new Error('Choose a connected model.')
       return this.demo.launch(id, input)
     }
     const turn = { controller: new AbortController(), evidence: { state: 'running', text: '' } as Evidence }
     this.turns.set(id, turn)
     if (!this.enabled || !input.prompt) {
+      session?.drop()
       turn.evidence = { state: 'failed', error: 'Live chat requires the installed Mac app and a confirmed request.' }
       return
     }
-    const visuals = input.action?.visuals === true
-    if (visuals && (provider !== 'codex' || viaPaseo(input.model) || input.action!.tool !== 'cut')) {
-      turn.evidence = { state: 'failed', error: 'Frames can only be shared with direct Codex when making a draft.' }
+    if (input.action?.visuals && (input.execution || !framesAllowed(input.action, input.model))) {
+      turn.evidence = { state: 'failed', error: 'Frames were not shared with this model. Turn on sharing again for the model you use now.' }
       return
     }
     let delegations: Delegation[] | undefined
@@ -84,7 +88,19 @@ export class Runtime implements Provider {
       if (jobs) delegations = jobs.map(job => ({ ...job }))
       report(text)
     }
-    const ask = async (extra = '', frames: Frame[] = [], round = 0) => {
+    // Record host tool phases only. Provider deltas may contain unfinished tool JSON.
+    const toolProgress = (label: string, jobs?: Delegation[]) => {
+      if (label !== steps?.at(-1)?.label) {
+        steps = [...(steps ?? []).slice(-23).map(step => ({ ...step, state: 'done' as const })), { label, state: 'running' }]
+      }
+      progress(label, jobs)
+    }
+    const paseoProgress = (text: string, taken?: Step[], parts?: Task[]) => {
+      if (taken?.length) steps = taken
+      if (parts) plan = parts
+      report(text)
+    }
+    const ask = async (extra = '', frames: Frame[] = [], round = 0, native?: Connection) => {
       const prompt = [input.prompt!, extra, frames.length ? framePrompt(frames) : ''].filter(Boolean).join('\n\n')
       const model = modelId(input.model)
       if (!viaPaseo(input.model)) return runChat(provider, prompt, turn.controller.signal, model, frames.map(frame => frame.image), input.webSearch)
@@ -94,14 +110,12 @@ export class Runtime implements Provider {
         const folder = input.execution.personal
           ? await agentWorkspace(join(homedir(),'Glyph OS'), input.execution.folder)
           : await this.projects.workspace(input.execution.folder)
-        return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, (text, taken, parts) => {
-          if (taken) steps = taken
-          if (parts?.length) plan = parts
-          report(text)
-        }, folder, input.execution.mode)
+        return runWorkspacePaseo(id, provider, model, prompt, turn.controller.signal, paseoProgress, folder, input.execution.mode, native)
       }
+      // A continued agent has the history, but instructions and limits apply to each turn.
+      if (session && !round && extra) session.request += '\n\n' + extra
       progress('Connecting to Paseo…')
-      return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, progress, session, !input.action && !input.automatic, input.checkpoint)
+      return runPaseo(round ? id + '-tool-' + round : id, provider, model, prompt, turn.controller.signal, paseoProgress, round ? undefined : session, !input.action && (!input.automatic || !!native), input.checkpoint, frames.map(frame => frame.image), native)
     }
     const consult = async (peer: NonNullable<RunInput['specialist']>) => {
       progress('Consulting ' + peer.name + '…')
@@ -129,10 +143,10 @@ export class Runtime implements Provider {
       return {...answer, advice:evidence}
     }
     const reply: Promise<TurnResult & {text:string}> = input.specialist ? consult(input.specialist) : input.action
-      ? runTool(this.library, input.action, turn.controller.signal, progress, ask, input.grants)
+      ? runTool(this.library, input.action, turn.controller.signal, toolProgress, ask, input.grants)
       : input.automatic ? runAutomatic(this.directory, this.library, input.automatic, input.grants ?? [], turn.controller.signal,
-        progress, async (extra, round) => {
-          const result = await ask(extra, [], round)
+        toolProgress, async (extra, round, native) => {
+          const result = await ask(extra, [], round, native)
           if (provider === 'codex') result.apiUsd ??= codexEstimate(modelId(input.model), result)
           return result
         }, viaPaseo(input.model) ? async ({ peer, model }, brief, index) => {
@@ -142,19 +156,25 @@ export class Runtime implements Provider {
           const access = { agent: peer.id, remote: input.automatic!.remote, delegated: true,
             stillAllowed: input.automatic?.stillAllowed }
           return runAutomatic(this.directory, this.library, access, peer.tools ?? [], turn.controller.signal, () => {},
-            async (extra, round) => {
+            async (extra, round, native) => {
               const result = await runPaseo(id + '-peer-' + index + '-' + round, connection, modelId(model),
                 [prompt, 'You are a specialist. Return your findings to the lead. No further delegation.', extra].join('\n\n'),
-                turn.controller.signal)
+                turn.controller.signal, undefined, undefined, false, undefined, [], native)
               if (connection === 'codex') result.apiUsd ??= codexEstimate(modelId(model), result)
               return result
-            })
-        } : undefined, this.projects) : ask()
-    void reply.then(({ text, ...result }) => {
+            }, undefined, this.projects, true)
+        } : undefined, this.projects, viaPaseo(input.model)) : ask()
+    // Preparation can fail before any turn takes the session over.
+    void reply.finally(() => session?.drop()).then(({ text, ...result }) => {
       if (!input.specialist && !input.automatic && provider === 'codex' && result.apiUsd == null) result.apiUsd = codexEstimate(modelId(input.model), result)
+      if (plan?.length && !result.plan) result.plan = plan
+      if ((input.action || input.automatic) && steps?.length && !result.steps?.length) {
+        result.steps = steps.map(step => ({ ...step, state: result.error && step.state === 'running' ? 'failed' : 'done' }))
+      }
       turn.evidence = { state: 'completed', text, result }
     }, error => {
       const reason = error instanceof PaseoError || error instanceof FileError || error instanceof SpeechError ? error.message : 'No reply received. Check the selected model, account and usage limits. This request won’t be retried.'
+      if ((input.action || input.automatic) && !delegations && !plan?.length) steps = undefined
       // Completed work stays visible beside the failure.
       turn.evidence = delegations || steps ? { state: 'completed', text: '', result: { delegations, steps, plan, error: reason } }
         : { state: 'failed', error: reason }

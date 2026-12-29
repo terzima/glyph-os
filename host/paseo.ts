@@ -4,6 +4,10 @@
 // - Paseo owns the account, billing, environment and system prompt. A reply here is no evidence of a subscription.
 // - Paseo and the CLI keep the archived prompt and reply in their own history. The SDK root cannot delete them.
 // - Codex cannot start without tools here. It runs read-only and any tool use fails the turn, but a read may already have run.
+//   The same holds for a turn with Glyph tools: Paseo's Codex options cannot remove the shell or the owner's own MCP servers.
+// - Paseo stores an agent's MCP address with its record and gives it to the provider again on resume. A continued chat
+//   therefore keeps one address, which serves only the turn in progress and refuses everything else.
+// - Paseo keeps a copy of every picture it is sent, and archiving does not remove it.
 // - The SDK root has no cancel call. Stopping archives the agent, which ends its process.
 // - If the connection or this host dies, the daemon may still finish the turn. It denies every permission request by
 //   itself. A disconnected agent or workspace can remain in Paseo.
@@ -17,6 +21,7 @@ import { pathToFileURL } from 'node:url'
 import { validModelId, type Step, type Task } from '../contracts/index.ts'
 import type { RunInput, PaseoCheckpoint } from './provider.ts'
 import type { ChatResult } from './cli.ts'
+import { openSessionEndpoint, type Connection, type SessionEndpoint } from './turnMcp.ts'
 import { access, AccessError, checkAccess, type Access } from './paseo-access.ts'
 
 const VERSION = '0.22.4'
@@ -25,11 +30,12 @@ const DISCOVERY_MS = 2_000 // With connecting and closing, stays under the clien
 const CLEANUP_MS = 10_000
 const CHAT_MS = 10 * 60_000
 const WORK_MS = 60 * 60_000
+const IDLE_MS = 8 * 60 * 60_000
 
 export class PaseoError extends Error {}
 
 // The part of the SDK root used here. The package is installed separately, so its own types are not available.
-type Usage = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number }
+type Usage = { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number; totalCostUsd?: number; contextWindowUsedTokens?: number; contextWindowMaxTokens?: number }
 type Detail = { type?: string; command?: string; exitCode?: number | null; filePath?: string; query?: string; toolName?: string; url?: string; description?: string; subAgentType?: string; label?: string }
 type StreamEvent = { type: string; item?: { type: string; text?: string; messageId?: string; name?: string; status?: string; callId?: string; detail?: Detail; items?: { text?: string; completed?: boolean; status?: string }[] }; usage?: Usage; nextTurnPending?: boolean }
 type Snapshot = { updatedAt: string; status: string; archivedAt?: string | null; workspaceId: string }
@@ -44,7 +50,7 @@ type Agent = {
     subscribe(handler: (event: { event: StreamEvent }) => void): { ready: Promise<unknown> } }
   refresh(): Promise<unknown>
   current(): Snapshot | null
-  send(text: string, options: { messageId: string }): Promise<void>
+  send(text: string, options: { messageId: string; images?: { data: string; mimeType: string }[] }): Promise<void>
   waitForFinish(timeoutMs: number): Promise<Finish>
   archive(): Promise<unknown>
 }
@@ -151,6 +157,11 @@ const permissions = {
     tools: '', 'safe-mode': null, 'strict-mcp-config': null, 'disable-slash-commands': null, 'no-chrome': null,
   } } },
 }
+// Safe mode also drops the MCP server Paseo passes in, so saved settings are left out by source instead.
+const nativeClaude = { modeId: 'default', options: { extraArgs: {
+  tools: '', 'setting-sources': '', 'strict-mcp-config': null, 'disable-slash-commands': null, 'no-chrome': null,
+} } }
+const nativeClaudeEnv = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }
 const claudeEnv = {
   CLAUDE_CODE_MAX_RETRIES: '0',
   CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK: '1',
@@ -158,12 +169,25 @@ const claudeEnv = {
   CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP: '1',
 }
 
-type Handle = { workspaceId: string; agentId: string; updatedAt: string }
-type Session = { prior?: Handle; request: string; keep(handle: Handle, replyId: string): void }
+// The URL carries a secret. It goes only into the agent's configuration, never into progress, results or errors.
+type Native = Connection
 
-// Only the daemon holds session contents. Never reuse a turn that fell outside the reviewed window.
+function checkNative({ url, names }: Native) {
+  const { protocol, hostname } = URL.parse(url) ?? {}
+  if (protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(hostname ?? '') ||
+      !names.length || names.some(name => !/^[A-Za-z0-9_-]{1,52}$/.test(name))) { // Providers cap the prefixed name at 64.
+    throw new PaseoError('The tools for this turn are not valid.')
+  }
+}
+
+type Tools = { endpoint: SessionEndpoint; key: string; descriptions: Record<string, string> }
+type Handle = { workspaceId: string; agentId: string; updatedAt: string; tools?: Tools; claudeTotal?: number }
+/** drop retires a prior agent that no turn took over. */
+type Session = { prior?: Handle; request: string; keep(handle: Handle, replyId: string): void; drop(): void }
+
+// Only the daemon holds the transcript. Match the whole segment even when the fallback prompt is shorter.
 export class PaseoSessions {
-  private idle = new Map<string, { handle: Handle; context: string; ids: string[]; timer: NodeJS.Timeout }>()
+  private idle = new Map<string, { handle: Handle; context: string; ids: string[]; until: number; timer: NodeJS.Timeout }>()
 
   take(thread: string, next?: RunInput['continuation']): Session | undefined {
     const entry = this.idle.get(thread)
@@ -171,23 +195,35 @@ export class PaseoSessions {
     if (entry) {
       clearTimeout(entry.timer)
       this.idle.delete(thread)
-      if (next && entry.context === next.context && entry.ids.length === next.previous.length &&
+      // The timer stops while the Mac sleeps, so the clock is checked too.
+      if (next && Date.now() < entry.until && entry.context === next.context && entry.ids.length === next.previous.length &&
           entry.ids.every((id, i) => id === next.previous[i])) prior = entry.handle
-      else void retire(entry.handle)
+      else void discard(entry.handle)
     }
     if (!next) return
-    return {
+    const session: Session = {
       prior, request: next.request,
       keep: (handle, replyId) => {
-        const timer = setTimeout(() => this.take(thread), 15 * 60_000).unref()
-        this.idle.set(thread, { handle, context: next.context, ids: [...next.previous, replyId], timer })
+        this.take(thread)
+        const timer = setTimeout(() => this.take(thread), IDLE_MS).unref()
+        this.idle.set(thread, { handle, context: next.context, ids: [...next.previous, replyId], until: Date.now() + IDLE_MS, timer })
+      },
+      drop() {
+        if (session.prior) void discard(session.prior)
+        session.prior = undefined
       },
     }
+    return session
   }
 
   close() {
     for (const thread of this.idle.keys()) this.take(thread)
   }
+}
+
+function discard(handle: Handle) {
+  handle.tools?.endpoint.close()
+  return retire(handle)
 }
 
 async function retire(handle: Handle) {
@@ -197,7 +233,9 @@ async function retire(handle: Handle) {
   await close(client)
 }
 
-type Reply = ChatResult & { toolCalls?: string[]; steps?: Step[]; plan?: Task[]; session?: 'new' | 'continued' }
+type Reply = ChatResult & { toolCalls?: string[]; steps?: Step[]; plan?: Task[]; session?: 'new' | 'continued' } & Context
+/** Tokens in the model's context after the turn, its size, and how often the provider compacted it during the turn. */
+type Context = { contextTokens?: number; contextWindow?: number; compactions?: number }
 
 const STEPS = 120
 const brief = (text: string, length: number) => text.length > length ? text.slice(0, length - 1) + '…' : text
@@ -217,9 +255,19 @@ function check(plan: Task[], text: string) {
     const part = brief(masked(words.trim()), 140)
     const key = part.toLowerCase().replace(/\s+/g, ' ')
     const state = mark === ' ' ? 'pending' : mark === '~' || mark === '>' ? 'active' : 'done'
-    const known = plan.find(task => task.text.toLowerCase().replace(/\s+/g, ' ') === key)
+    const normalized = (task: Task) => task.text.toLowerCase().replace(/\s+/g, ' ')
+    let known = plan.find(task => normalized(task) === key)
+    if (!known && state === 'done' && key.length >= 5) {
+      const matches = plan.filter(task => normalized(task).startsWith(key + ' '))
+      if (matches.length === 1) known = matches[0]
+    }
     if (known) known.state = state
     else if (plan.length < PARTS) plan.push({ text: part, state })
+    // Parts are worked in order and a tick can go missing on the way here, so a tick closes the parts before it.
+    if (known && state === 'done') for (const task of plan) {
+      if (task === known) break
+      task.state = 'done'
+    }
   }
   advance(plan)
   return prose.join('\n').replace(/\n{3,}/g, '\n\n').trim()
@@ -255,27 +303,40 @@ function describe(name: string, detail: Detail = {}): Pick<Step, 'label' | 'deta
   }
 }
 
+type Progress = (text: string, steps?: Step[], plan?: Task[]) => void
+
 export async function runPaseo(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string) => void,
-  session?: Session, stream = false, checkpoint?: RunInput['checkpoint'],
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: Progress,
+  session?: Session, stream = false, checkpoint?: RunInput['checkpoint'], images: Buffer[] = [],
+  native?: Native,
 ): Promise<Reply> {
-  return runTurn(id, provider, model, prompt, signal, progress, session, stream, checkpoint)
+  if (native) {
+    checkNative(native)
+    // An agent keeps the address it was created with. Tools that end with their turn cannot join a chat.
+    if (!native.tools) {
+      session?.drop()
+      session = undefined
+    }
+  }
+  return runTurn(id, provider, model, prompt, signal, progress, session, stream, checkpoint, undefined, images, native)
 }
 
 // Runs one isolated agent in the owner's directory. Nothing is reused, so full access ends with this send.
 export async function runWorkspacePaseo(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress: (text: string, steps?: Step[], plan?: Task[]) => void,
-  directory: string, mode: Access,
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress: Progress,
+  directory: string, mode: Access, native?: Native,
 ): Promise<Reply> {
+  if (native) checkNative(native)
   const path = await checkAccess(provider, directory, mode).catch(error => {
     throw new PaseoError(error instanceof AccessError ? error.message : 'Glyph OS could not check this folder.')
   })
-  return runTurn(id, provider, model, prompt, signal, progress, undefined, true, undefined, { path, mode })
+  return runTurn(id, provider, model, prompt, signal, progress, undefined, true, undefined, { path, mode }, [], native)
 }
 
 async function runTurn(
-  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: (text: string, steps?: Step[], plan?: Task[]) => void,
+  id: string, provider: 'codex' | 'claude', model: string, prompt: string, signal: AbortSignal, progress?: Progress,
   session?: Session, stream = false, checkpoint?: RunInput['checkpoint'], work?: { path: string; mode: Access },
+  images: Buffer[] = [], native?: Native,
 ): Promise<Reply> {
   if (!Object.hasOwn(permissions, provider) || !validModelId(model)) throw new PaseoError('Choose a specific Codex or Claude model.')
   if (!id || !prompt.trim()) throw new PaseoError('There is nothing to send.')
@@ -285,6 +346,11 @@ async function runTurn(
   let workspaceId = `wks_${randomBytes(8).toString('hex')}`
   let agentId: string = randomUUID()
   let retained = false
+  // Taken over here. From now on this turn either continues, keeps or retires it.
+  let prior = session?.prior
+  if (session) session.prior = undefined
+  let tools = prior?.tools
+  let release: (() => void) | undefined
   const turn = Promise.withResolvers<Usage | undefined>()
   const halt = Promise.withResolvers<never>()
   for (const { promise } of [turn, halt]) promise.catch(() => {})
@@ -308,20 +374,41 @@ async function runTurn(
   try {
     signal.throwIfAborted()
     let agent: Agent | undefined
-    const prior = session?.prior
-    if (prior) {
+    let priorCost: number | undefined = 0
+    if (prior && prior.tools?.key === native?.tools?.key) {
       const ref = client.agents.ref(prior.agentId)
       await step(within(ref.refresh(), CONNECT_MS))
       const snapshot = ref.current()
-      if (snapshot?.status === 'idle' && !snapshot.archivedAt && snapshot.updatedAt === prior.updatedAt &&
+      // Paseo closes the process of a chat idle for an hour and resumes it on the next message.
+      const resting = snapshot?.status === 'idle' || snapshot?.status === 'closed'
+      if (resting && !snapshot.archivedAt && snapshot.updatedAt === prior.updatedAt &&
           snapshot.workspaceId === prior.workspaceId) {
         agent = ref
+        priorCost = snapshot.status === 'idle' ? prior.claudeTotal : undefined
         workspaceId = prior.workspaceId
         agentId = prior.agentId
         progress?.('Continuing in Paseo…')
-      } else if (snapshot?.status === 'idle') void retire(prior)
+      } else if (resting) void retire(prior)
+      prior = undefined
     }
+    if (prior) void retire(prior)
+    prior = undefined
     const continuing = Boolean(agent)
+    let request = session?.request ?? prompt
+    if (!continuing) {
+      // Another agent may still hold the old address.
+      tools?.endpoint.close()
+      tools = undefined
+    }
+    if (session && native?.tools) {
+      const { key, descriptions, serve } = native.tools
+      const changed = Object.entries(descriptions).filter(([name, text]) => tools?.descriptions[name] !== text)
+      // The provider may list tools only once per session.
+      if (continuing && changed.length) request += '\n\nCurrent tool details. They replace the earlier descriptions of these tools.\n' + JSON.stringify(Object.fromEntries(changed))
+      tools = { key, descriptions, endpoint: tools?.endpoint ?? await openSessionEndpoint() }
+      release = tools.endpoint.bind(serve)
+      native = { ...native, url: tools.endpoint.url }
+    }
     if (!agent) {
       // Creating the workspace separately matters: an agent created with a prompt and no workspace
       // makes Paseo send that prompt to a second model for a title.
@@ -332,26 +419,46 @@ async function runTurn(
       creating = placed
       const workspace = await step(placed)
       progress?.('Starting ' + (provider === 'codex' ? 'Codex' : 'Claude') + ' in Paseo…')
+      const settings = work ? access[work.mode][provider]
+        : native && provider === 'claude' ? nativeClaude : permissions[provider]
+      // Claude safe mode drops explicitly supplied MCP servers too. Keep the workspace
+      // sandbox, tool allowlist, isolated settings and strict MCP configuration.
+      let options = settings.options
+      if (native && work?.mode === 'workspace' && provider === 'claude') {
+        const workspaceOptions = access.workspace.claude.options
+        const { 'safe-mode': _, ...extraArgs } = workspaceOptions.extraArgs
+        options = { ...workspaceOptions, extraArgs }
+      }
+      const policy = work ? access[work.mode].toolPolicy : { unmatched: 'deny' }
       const created = workspace.agents.create({
         agentId, idempotencyKey: `glyph-${id}`, title: work ? 'Glyph OS work' : 'Glyph OS chat', background: true, autoArchive: !session,
-        ...(provider === 'claude' ? { env: claudeEnv } : {}),
-        config: { provider: `${provider}/${model}`, ...(work
-          ? { ...access[work.mode][provider], toolPolicy: access[work.mode].toolPolicy, systemPrompt: access[work.mode].systemPrompt }
-          : { ...permissions[provider], toolPolicy: { preapproved: [], unmatched: 'deny' } }) },
+        ...(provider === 'claude' ? { env: native && work?.mode !== 'full' ? { ...claudeEnv, ...nativeClaudeEnv } : claudeEnv } : {}),
+        config: {
+          provider: `${provider}/${model}`, modeId: settings.modeId, options,
+          ...(work ? { systemPrompt: access[work.mode].systemPrompt } : {}),
+          ...(native ? { mcpServers: { glyph: { type: 'http', url: native.url } } } : {}),
+          toolPolicy: { ...policy, preapproved: native?.names.map(tool => ({ kind: 'mcp', server: 'glyph', tool })) ?? [] },
+        },
       })
       creating = created
       agent = await step(created)
     }
     const names = new Set<string>()
     const calls = new Map<string, Step>()
+    const allowed = new Map(native?.names.map(name => [(provider === 'claude' ? 'mcp__glyph__' : 'glyph.') + name, name]))
     let partial = ''
     let update = 'Getting started'
     let message: string | undefined
+    const context = watchContext()
     await step(agent.timeline.subscribe(({ event }) => {
       const item = event.item
-      if (work && event.type === 'timeline' && item?.type === 'tool_call') {
-        const name = item.name?.slice(0,80) || 'a tool'
-        if (names.size < 32) names.add(name)
+      if (sent) context.see(event)
+      if (!sent && event.type === 'timeline') return
+      const tool = event.type === 'timeline' && item?.type === 'tool_call' ? allowed.get(item.name ?? '') : undefined
+      if ((work || tool) && event.type === 'timeline' && item?.type === 'tool_call') {
+        const name = tool ?? (item.name?.slice(0,80) || 'a tool')
+        // Glyph records confirmed MCP calls with their display labels.
+        if ((!tool || !native?.tools) && names.size < 32) names.add(name)
         const known = item.callId ? calls.get(item.callId) : undefined
         if (!known && item.status !== 'running') return
         // What the agent said before acting is the reason for the action.
@@ -363,7 +470,8 @@ async function runTurn(
         if (!known) partial = ''
         const entry = known ?? { label: name, state: 'running' as const }
         // Arguments can arrive after the call starts.
-        Object.assign(entry, describe(name, item.detail), { state: item.status === 'completed'
+        // MCP arguments and results can contain private file contents. Expose only the granted name.
+        Object.assign(entry, tool ? { label: name.replaceAll('_', ' ') } : describe(name, item.detail), { state: item.status === 'completed'
           ? typeof item.detail?.exitCode === 'number' && item.detail.exitCode !== 0 ? 'failed' : 'done'
           : item.status === 'failed' || item.status === 'canceled' ? item.status : 'running' })
         if (!known) {
@@ -372,11 +480,12 @@ async function runTurn(
           if (steps.length > STEPS) steps.shift()
         }
         // The bubble carries the agent's own words. Actions stay behind the details button.
-        progress?.(update, steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
+        progress?.(tool && !said && update === 'Getting started' ? 'Using ' + tool + '…' : update,
+          steps.map(entry => ({ ...entry })), plan.map(task => ({ ...task })))
         return
       }
       // Agents with a to-do tool report the whole list each time it changes.
-      if (work && event.type === 'timeline' && item?.type === 'todo' && Array.isArray(item.items)) {
+      if (event.type === 'timeline' && item?.type === 'todo' && Array.isArray(item.items)) {
         plan.length = 0
         for (const { text, completed, status } of item.items.slice(0, PARTS)) {
           if (typeof text === 'string' && text.trim()) plan.push({ text: brief(masked(text.trim()), 140), state: completed || status === 'completed' ? 'done' : status === 'in_progress' ? 'active' : 'pending' })
@@ -390,7 +499,7 @@ async function runTurn(
         if (item.messageId !== message) partial = ''
         message = item.messageId
         partial = (partial + item.text).slice(-64000)
-        if (!work) return void progress?.(partial)
+        if (!work && !native && !plan.length) return void progress?.(partial)
         // Ticks count as soon as their line is complete. A bullet still being written stays out of view.
         const cut = partial.lastIndexOf('\n') + 1
         const said = check(plan, partial.slice(0, cut) + (/^[ \t]*[-*]/.test(partial.slice(cut)) ? '' : partial.slice(cut)))
@@ -401,24 +510,29 @@ async function runTurn(
     checkpoint?.({ agentId, workspaceId })
     sent = true
     progress?.('Waiting for ' + model + ' through Paseo…')
-    await step(agent.send(continuing ? session!.request : prompt, { messageId: id }))
+    await step(agent.send(continuing ? request : prompt, { messageId: id,
+      ...(images.length ? { images: images.map(image => ({ data: image.toString('base64'), mimeType: 'image/jpeg' })) } : {}) }))
     const usage = await step(turn.promise)
     const { status, lastMessage, final } = await step(agent.waitForFinish(CLEANUP_MS))
     if (status !== 'idle' || !lastMessage?.trim()) throw new PaseoError('Paseo did not return a completed reply.')
     // Ticks owed after the last action open the reply. They belong to the plan, so the reply is shown without them.
     const lines = lastMessage.split('\n')
-    const owed = plan.length ? lines.findIndex(line => line.trim() && !box.test(line)) : 0
-    if (owed > 0) check(plan, lines.slice(0, owed).join('\n'))
-    result = { text: owed > 0 ? lines.slice(owed).join('\n').trim() : lastMessage, ...reported(provider, usage) }
+    let owed = 0
+    if (plan.length && (work || steps.length)) {
+      while (owed < lines.length && (!lines[owed].trim() || /^[-*]\s*\[[xX]\]\s+\S/.test(lines[owed].trim()))) owed++
+      if (owed) check(plan, lines.slice(0, owed).join('\n'))
+    } else if (native && !steps.length) plan.length = 0
+    result = { text: owed ? lines.slice(owed).join('\n').trim() || 'The agent returned only progress updates.' : lastMessage, ...reported(provider, usage, priorCost), ...context.read() }
     if (work) result.toolCalls = ['Paseo · ' + work.mode, ...names]
+    else if (names.size) result.toolCalls = [...names]
     if (steps.length) result.steps = steps
     // The closing part is usually the reply itself, which nothing can tick afterwards.
     const open = plan.filter(task => task.state !== 'done')
-    if (open.length === 1 && open[0] === plan.at(-1)) open[0].state = 'done'
+    if (open.length === 1 && open[0] === plan.at(-1) && /^(report|summari[sz]e|reply|respond)\b/i.test(open[0].text)) open[0].state = 'done'
     if (plan.length) result.plan = plan
     if (session) result.session = continuing ? 'continued' : 'new'
-    if (session && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
-      session.keep({ workspaceId, agentId, updatedAt: final.updatedAt }, id)
+    if (session && !native?.tools?.sealed() && final?.updatedAt && !signal.aborted && !final.archivedAt && final.workspaceId === workspaceId) {
+      session.keep({ workspaceId, agentId, updatedAt: final.updatedAt, tools, claudeTotal: provider === 'claude' ? usage?.totalCostUsd : undefined }, id)
       retained = true
     }
   } catch (error) {
@@ -427,6 +541,9 @@ async function runTurn(
     clearTimeout(limit)
     clearInterval(watch)
     signal.removeEventListener('abort', abort)
+    release?.()
+    if (!retained) tools?.endpoint.close()
+    if (prior) void retire(prior)
   }
 
   const cleaned = retained || await cleanup(client, workspaceId, agentId, creating)
@@ -468,14 +585,34 @@ function observe(event: StreamEvent, turn: PromiseWithResolvers<Usage | undefine
   }
 }
 
+// Only what the provider reported. After a compaction the earlier size no longer holds.
+function watchContext() {
+  const context: Context = {}
+  const count = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+  return {
+    see({ type, item, usage }: StreamEvent) {
+      if (type === 'timeline' && item?.type === 'compaction' && item.status === 'completed') {
+        context.compactions = (context.compactions ?? 0) + 1
+        delete context.contextTokens
+      }
+      if (type !== 'usage_updated' && type !== 'turn_completed') return
+      if (count(usage?.contextWindowUsedTokens)) context.contextTokens = usage.contextWindowUsedTokens
+      if (count(usage?.contextWindowMaxTokens)) context.contextWindow = usage.contextWindowMaxTokens
+    },
+    read: () => context,
+  }
+}
+
 // Paseo's model field echoes the request, so no observed model is reported.
-function reported(provider: 'codex' | 'claude', usage: Usage = {}): Omit<ChatResult, 'text'> {
+function reported(provider: 'codex' | 'claude', usage: Usage = {}, priorCost?: number): Omit<ChatResult, 'text'> {
   const values = {
     // Paseo drops Claude's cache-write count, so its total input is unknown.
     inputTokens: provider === 'codex' ? usage.inputTokens : undefined,
     cachedInputTokens: usage.cachedInputTokens,
     outputTokens: usage.outputTokens,
-    apiUsd: usage.totalCostUsd,
+    // Claude's cost accumulates across turns in one CLI process. A recovery may lack the baseline.
+    apiUsd: provider === 'codex' ? usage.totalCostUsd :
+      priorCost != null && usage.totalCostUsd != null && usage.totalCostUsd >= priorCost ? usage.totalCostUsd - priorCost : undefined,
   }
   return Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === 'number'))
 }
@@ -511,6 +648,7 @@ export async function recoverPaseo(id: string, provider: 'codex' | 'claude', mod
   const abort = () => turn.reject(signal.reason)
   signal.addEventListener('abort', abort)
   let matched = false
+  const context = watchContext()
   const inspect = async () => {
     const page = await within(agent.timeline.refetch({ direction:'tail', limit:1, wholeTurns:true }), CONNECT_MS)
     const a = page.agent
@@ -518,13 +656,16 @@ export async function recoverPaseo(id: string, provider: 'codex' | 'claude', mod
     if (page.gap || page.error || page.hasNewer || page.staleCursor || a.id !== agentId ||
         a.workspaceId !== workspaceId || a.provider !== provider || a.model !== model || a.archivedAt ||
         first?.item.type !== 'user_message' || first.item.clientMessageId !== id ||
-        page.entries.some(e => e.collapsed?.length) || rest.some(e => !['notification','assistant_message','reasoning'].includes(e.item.type))) {
+        page.entries.some(e => e.collapsed?.length) || rest.some(e => !['notification','assistant_message','reasoning','compaction'].includes(e.item.type))) {
       throw new Error('Unverified turn')
     }
     return { status:a.status, text:rest.findLast(e => e.item.type === 'assistant_message')?.item.text }
   }
   try {
-    await within(agent.timeline.subscribe(({event}) => observe(event, turn)).ready, CONNECT_MS)
+    await within(agent.timeline.subscribe(({event}) => {
+      context.see(event)
+      observe(event, turn)
+    }).ready, CONNECT_MS)
     const start = await inspect()
     if (start.status !== 'running') return
     matched = true
@@ -533,7 +674,7 @@ export async function recoverPaseo(id: string, provider: 'codex' | 'claude', mod
     const finish = await within(agent.waitForFinish(CLEANUP_MS), CLEANUP_MS)
     const end = await inspect()
     if (finish.status === 'idle' && end.status === 'idle' && end.text?.trim() && end.text === finish.lastMessage) {
-      return { text:end.text, ...reported(provider, usage) }
+      return { text:end.text, ...reported(provider, usage), ...context.read() }
     }
   } finally {
     signal.removeEventListener('abort', abort)

@@ -32,6 +32,14 @@ type Props = {
   onClose(): void
 }
 
+function failedProposal(text: string): string | undefined {
+  if (!/^GLYPH_TOOL\s/.test(text)) return
+  try {
+    const call = JSON.parse(text.slice('GLYPH_TOOL'.length))
+    if (call?.id === 'memory/propose' && typeof call.args?.text === 'string') return call.args.text.trim()
+  } catch { return }
+}
+
 const fieldsOf = ({ kind, scope, target, text }: Memory): Fields => ({ kind, scope, target, text })
 const samePlace = (a: Place, b: Place) => a.scope === b.scope && a.target === b.target
 const reason = (failure: unknown, fallback: string) => failure instanceof Error && failure.message ? failure.message : fallback
@@ -62,6 +70,7 @@ function Choices<T>({ label, options, isSelected, disabled, onPick }: {
 export function MemorySheet({ client, narrow, thread, agents, messages, memories, onAttach, onClose }: Props) {
   const colors = useColors()
   const [view, setView] = useState<Screen>('list')
+  const [messageQuery, setMessageQuery] = useState('')
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ query: string; ids: string[]; failed?: boolean }>()
   const [shown, setShown] = useState(PAGE)
@@ -219,6 +228,9 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
   const row = (memory: Memory) => {
     const here = memory.status === 'active' && matchesMemory(memory, thread)
     const attachable = here && memory.kind === 'fact'
+    const convertible = attachable && thread.agentId && !failedProposal(memory.text)
+    const duplicate = convertible ? memories.find(other => other.status === 'active' && other.kind === 'fact'
+      && samePlace(memory, other) && failedProposal(other.text) === memory.text) : undefined
     return (
       <View key={memory.id} role="listitem" testID={`memory-item-${memory.id}`} style={{ paddingTop: 12, paddingBottom: 4, gap: 5, borderTopWidth: 1, borderColor: colors.line }}>
         <Txt size={12.5} tone="muted" testID={`memory-meta-${memory.id}`}>
@@ -231,6 +243,12 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginLeft: memory.status === 'active' && !attachable ? -13 : 0 }}>
           {attachable
             ? action('Use in next message', 'attach', memory, () => onAttach(memory), 'soft') : null}
+          {convertible ? action(`Use as ${replier} preference${duplicate ? ' and revoke duplicate' : ''}`, 'convert', memory, () =>
+            void run('Saving…', 'Could not save the preference.', async () => {
+              if (duplicate) await submit(fieldsOf(duplicate), 'revoked', duplicate)
+              await submit({ kind: 'preference', scope: 'agent', target: thread.agentId, text: memory.text }, 'active', memory)
+              return `Applies to ${replier} from the next message.`
+            })) : null}
           {memory.status === 'proposed' ? action('Activate', 'activate', memory, () => setStatus(memory, 'active', 'Memory activated.'), 'soft') : null}
           {memory.status === 'revoked' ? action('Restore', 'restore', memory, () => setStatus(memory, 'active', 'Memory restored and active.'), 'soft') : null}
           {action('Edit', 'edit', memory, () => edit(memory))}
@@ -265,19 +283,28 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
   }
 
   const picker = () => {
-    const replies = messages.flatMap(message => message.role === 'user' && message.status === 'completed'
+    const term = messageQuery.trim().toLowerCase()
+    const sources = new Map(snapshot?.threads.map(item => [item.id, item]))
+    const candidates = term && snapshot ? snapshot.messages.filter(m => m.status === 'completed' &&
+      (m.text.toLowerCase().includes(term) || sources.get(m.threadId)?.title.toLowerCase().includes(term))) : messages
+    const replies = candidates.flatMap(message => message.role === 'user' && message.status === 'completed'
       ? [{ message, key:message.id, text:message.text, name:'' }] : completedReplies([message]))
-    if (!replies.length) return <Txt tone="muted" testID="memory-no-replies">There are no completed messages in this chat yet.</Txt>
     return <>
+      <TextInput aria-label="Search messages across chats" testID="memory-chat-search" placeholder="Search all chats and projects"
+        placeholderTextColor={colors.muted} value={messageQuery} autoCorrect={false}
+        onChangeText={value => { setMessageQuery(value); setShown(PAGE) }} style={[input, { minHeight: 46 }]} />
+      {!replies.length && <Txt tone="muted" testID="memory-no-replies">{term ? 'No completed messages match.' : 'There are no completed messages in this chat yet.'}</Txt>}
       <Txt tone="muted">Pick one, then trim it to what’s worth remembering. Nothing is saved until you review it.</Txt>
       <View role="group" aria-label="Messages, newest first" testID="memory-replies" style={{ gap: 2 }}>
         {replies.slice(-shown).reverse().map(({ message, key, text, name }) => {
-          const excerpt = name ? text + '\n\nSource · ' + name + ' via ' + replier : contentOf(message)
+          const source = sources.get(message.threadId)
+          const speaker = source ? nameOf(source.agentId) ?? 'Assistant' : replier
+          const excerpt = name ? text + '\n\nSource · ' + name + ' via ' + speaker : contentOf(message)
           const used = memories.some(({ sourceId }) => sourceId === message.id)
           return (
             <Pressable key={key} role="button" aria-label={`Use message: ${titleFrom(excerpt)}${used ? ', already in memory' : ''}`} testID={`memory-reply-${key}`} onPress={() => add(excerpt, message.id)}
               style={(press) => ({ minHeight: 48, padding: 10, borderRadius: 12, outlineColor: colors.accent, backgroundColor: press.pressed || (press as { hovered?: boolean }).hovered ? colors.soft : 'transparent' })}>
-              <Txt size={12} tone="muted">{message.role === 'user' ? 'You' : name || replier}{used ? ' · message linked to memory' : ''}</Txt>
+              <Txt size={12} tone="muted">{message.role === 'user' ? 'You' : name || speaker}{term && source ? ' · ' + source.title : ''}{used ? ' · message linked to memory' : ''}</Txt>
               <Txt numberOfLines={3}>{excerpt}</Txt>
             </Pressable>
           )
@@ -366,7 +393,7 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
           value={query} onChangeText={setQuery} style={[input, { minHeight: 46 }]} />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           <Button kind="soft" label="Add" icon="plus" testID="memory-add" disabled={Boolean(busy)} onPress={() => add()} />
-          <Button kind="soft" label="From a message" testID="memory-propose" disabled={Boolean(busy)} onPress={() => { setShown(PAGE); go('pick') }} />
+          <Button kind="soft" label="From a message" testID="memory-propose" disabled={Boolean(busy)} onPress={() => { setShown(PAGE); setMessageQuery(''); go('pick') }} />
           <Button kind="soft" label="From notes" testID="memory-notes" disabled={Boolean(busy)} onPress={() => go('notes')} />
           <Button label="Export all versions" tone="muted" testID="memory-export" disabled={Boolean(busy) || !memories.length} onPress={exportAll} />
           <Button label="Save snapshot" tone="muted" testID="memory-snapshot" disabled={Boolean(busy) || !memories.length} onPress={saveSnapshot} />
@@ -409,7 +436,10 @@ export function MemorySheet({ client, narrow, thread, agents, messages, memories
     <Sheet title={view === 'notes' ? 'Knowledge' : view === 'list' ? 'Memory' : view === 'pick' ? 'Choose a message' : view === 'restore' ? 'Restore memory' : view.base ? 'Edit memory' : view.sourceId || view.proposal ? 'Review proposal' : 'Add memory'}
       testID="memory-sheet" narrow={narrow} tall page={typeof view === 'string' ? view : 'edit'} header={header} footer={footer} onClose={() => leave('close')}>
       {view === 'notes' ? <Knowledge client={client} threadId={thread.agentId && !thread.work?.archived ? thread.id : undefined}
-        review={text => add(text, undefined, true)} /> : view === 'list' ? list() : view === 'pick' ? picker() : view === 'restore' ? restorer() : editor(view)}
+        review={text => add(text, undefined, true)} /> : view === 'list' ? <>
+          {thread.agentId ? <Txt size={13} tone="muted">Agent preferences follow {replier}. Project decisions stay here. Active Everywhere decisions and preferences also go to the configured shared brain. Facts require manual attachment.</Txt> : null}
+          {list()}
+        </> : view === 'pick' ? picker() : view === 'restore' ? restorer() : editor(view)}
     </Sheet>
   )
 }

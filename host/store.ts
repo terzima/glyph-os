@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { Profiles } from './profiles.ts'
-import { teamFor, canCoordinate, canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, livePrompt, promptHistory, viaPaseo, providerFor } from '../contracts/index.ts'
-import type { Approval, Memory, MemoryImport, Agent, Command, Message, Model, Receipt, ProjectWork, Snapshot, Thread } from '../contracts/index.ts'
+import { contextMessages, framesAllowed, teamFor, canCoordinate, canConsult, contextMemory, agentTools, libraryTools, canSearch, MAX_OUTCOME, models, workspaces, livePrompt, promptHistory, viaPaseo, providerFor } from '../contracts/index.ts'
+import type { Approval, HistoryMode, Memory, MemoryImport, MemoryRef, Agent, Command, Message, Model, Receipt, ProjectWork, Recalled, Snapshot, Thread } from '../contracts/index.ts'
 import type { Evidence, Provider, RunInput } from './provider.ts'
 
 export class CommandError extends Error {
@@ -14,9 +14,11 @@ export class CommandError extends Error {
   }
 }
 
-const migrations = ['001.sql', '002.sql', '003.sql', '004.sql', '005.sql', '006.sql', '007.sql']
+const migrations = ['001.sql', '002.sql', '003.sql', '004.sql', '005.sql', '006.sql', '007.sql', '008.sql']
 const CONTEXT_MESSAGES = 20
 const MAX_DOCUMENT = 64 * 1024
+// Three full recalls stay under the 32,000 character limit on lookup results.
+const RECALL = { exchanges: 2_000, scan: 4_000_000, matches: 5, owner: 500, reply: 1_000, size: 9_000 }
 const emoji = new RegExp('^(?:\\p{RGI_Emoji}|\\p{Emoji_Presentation}|\\p{Extended_Pictographic})$', 'v')
 
 type WorkState = { version: number; archived: number; contextAfter: string | null; outcome: string | null; undo: number }
@@ -36,6 +38,8 @@ export class Store {
     this.profiles = profiles
     this.provider = provider
     this.now = now
+    // A disconnected external database must never be replaced by a new, empty one.
+    if (path !== ':memory:' && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) path = realpathSync(path)
     this.db = new DatabaseSync(path)
     // The exclusive lock makes a second host on the same data directory fail at startup.
     this.db.exec(`PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;
@@ -176,7 +180,7 @@ export class Store {
       const { threadId, version, action, archived, contextAfter, outcome, at } = row as unknown as WorkState &
         { threadId: string; action: string; at: number }
       const finished = work.get(threadId)?.finished ?? []
-      if (action === 'finish') finished.push({ version, outcome: outcome!, at })
+      if (action === 'finish' || (action === 'fresh' && outcome && outcome !== work.get(threadId)?.outcome)) finished.push({ version, outcome: outcome!, at })
       work.set(threadId, { version, archived: archived === 1, ...(contextAfter ? { contextAfter } : {}),
         ...(outcome ? { outcome } : {}), finished })
     }
@@ -198,8 +202,9 @@ export class Store {
         return { ...(this.profiles?.read(seed) ?? seed), tools: JSON.parse(String(tools)) as string[], toolVersion: Number(toolVersion) }
       })
     const work = this.projectWork()
-    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds, assets FROM threads ORDER BY seq')
-      .all().map(({ sourceMessageId, brief, sourceIds, assets, ...thread }) => ({ ...thread,
+    const threads = this.db.prepare('SELECT id, title, kind, agentId, model, sourceMessageId, brief, sourceIds, assets, workspaceId FROM threads ORDER BY seq')
+      .all().map(({ sourceMessageId, brief, sourceIds, assets, workspaceId, ...thread }) => ({ ...thread,
+        ...(workspaceId ? { workspaceId } : {}),
         ...(assets ? { assets: JSON.parse(String(assets)) } : {}),
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(brief ? { brief, sourceIds: JSON.parse(String(sourceIds)) } : {}),
@@ -368,6 +373,13 @@ export class Store {
     this.db.prepare('INSERT INTO events (messageId, at, kind) VALUES (?, ?, ?)').run(messageId, this.now(), kind)
   }
 
+  private writeMemory({id,version,kind,scope,target,text,status,sourceId,updatedAt}: Memory) {
+    this.db.prepare('INSERT INTO memories(id,version,kind,scope,target,text,status,sourceId,updatedAt) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id,version,kind,scope,target,text,status,sourceId ?? null,updatedAt)
+    this.db.prepare('DELETE FROM memory_search WHERE id=?').run(id)
+    this.db.prepare('INSERT INTO memory_search(id,text) VALUES(?,?)').run(id,text)
+  }
+
   private bump() {
     this.db.exec('UPDATE meta SET revision = revision + 1')
   }
@@ -415,10 +427,7 @@ export class Store {
         }
         if (scope === 'agent' && !this.db.prepare('SELECT id FROM agents WHERE id=?').get(target)) throw new CommandError(404, 'Agent unavailable.')
         if (scope === 'project' && this.thread(target!).kind !== 'project') throw new CommandError(400, 'Choose a project.')
-        this.db.prepare('INSERT INTO memories(id,version,kind,scope,target,text,status,sourceId,updatedAt) VALUES(?,?,?,?,?,?,?,?,?)')
-          .run(id,version+1,kind,scope,target,text,status,sourceId ?? null,this.now())
-        this.db.prepare('DELETE FROM memory_search WHERE id=?').run(id)
-        this.db.prepare('INSERT INTO memory_search(id,text) VALUES(?,?)').run(id,text)
+        this.writeMemory({ id, version:version+1, kind, scope, target, text, status, sourceId, updatedAt:this.now() })
         return {}
       }
       case 'send': {
@@ -479,15 +488,32 @@ export class Store {
           const projectFolder = grants.includes('projectNotes') ? this.projectFolder(thread.id) : null
           const assets = grants.includes('projectMedia') ? current?.assets : undefined
           const team = teamFor(agent, state.agents, command.model)
-          if (!execution && !selected && !consult && agent && (projectFolder || grants.includes('suggestMemory') || assets?.files.length || assets?.references.length || team.length || grants.includes('knowledge') || grants.includes('inventory') || grants.includes('automaticMcp'))) {
-            automatic = { agent: agent.id, remote, ...(projectFolder ? {projectFolder} : {}), ...(assets ? {assets} : {}), ...(team.length ? { team } : {}) }
+          const recall = grants.includes('recall') && command.history !== 'fresh'
+          if (!selected && !consult && agent && (recall || projectFolder || grants.includes('saveMemory') || grants.includes('suggestMemory') || assets?.files.length || assets?.references.length || team.length || grants.includes('knowledge') || grants.includes('inventory') || grants.includes('automaticMcp'))) {
+            automatic = { agent: agent.id, remote, project: thread.kind === 'project',
+              ...(command.history !== 'fresh' && grants.includes('automaticMcp') && !team.length ? { brainQuery: command.text } : {}), ...(projectFolder ? {projectFolder} : {}), ...(assets ? {assets} : {}), ...(team.length ? { team } : {}) }
             webSearch = false
+            if (assets && viaPaseo(command.model) && grants.includes('reviewFrames')) {
+              automatic.drafts = contextMessages(state.messages, current).flatMap(message => {
+                const draft = message.result?.artifact
+                return message.status === 'completed' && draft?.library === assets.library && draft.revision && draft.edits &&
+                  draft.sources?.length && draft.sources.every(source => assets.files.some(f =>
+                    f.name === source.name && f.revision === source.revision)) ? [draft] : []
+              }).reverse()
+            }
+            if (recall && current) {
+              const { model, history = 'provider', fact } = command
+              const shown = new Set(promptHistory(model, state.messages, current, history, memory).map(pair => pair.id))
+              automatic.recall = query => this.recall(agent.id, current, model, history, shown, query, fact)
+            }
           }
-          if (!execution && !automatic && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
+          if (!execution && viaPaseo(command.model) && !selected && !consult && !command.fact && (command.history ?? 'provider') === 'provider') {
             const base = livePrompt(command.model, '', agent, current, [], 'fresh', memory, state.approvals)
             continuation = {
-              context: createHash('sha256').update(JSON.stringify([command.model, base])).digest('hex'),
-              previous: promptHistory(command.model, state.messages, current, 'provider', memory).map(pair => pair.id),
+              context: createHash('sha256').update(JSON.stringify([command.model, base, remote, grants, agent?.toolVersion, team, current?.work?.version, assets])).digest('hex'),
+              // Check continuity across the entire segment. Only the fallback prompt replays text.
+              previous: contextMessages(state.messages, current)
+                .filter(m => m.role === 'assistant' && m.status === 'completed').map(m => m.id),
               request: 'Current request\n' + command.text.trim(),
             }
           }
@@ -500,12 +526,36 @@ export class Store {
         this.db.prepare('UPDATE threads SET model = ? WHERE id = ?').run(command.model, command.threadId)
         const ownerMessage = this.addMessage(command.threadId, 'user', command.text, command.model, 'completed')
         const messageId = this.addMessage(command.threadId, 'assistant', '', command.model, 'queued')
-        if (automatic && grants.includes('suggestMemory')) {
+        if (automatic && grants.includes('saveMemory')) {
           const target = automatic.agent
-          automatic.propose = text => {
-            this.execute({ type:'memory', id:'proposal-' + messageId, version:0, scope:'agent', target,
-              sourceId:ownerMessage, kind:'preference', status:'proposed', text })
-          }
+          automatic.savePreference = text => this.transaction(() => {
+            const current = this.memory()
+            const same = current.filter(m => m.scope === 'agent' && m.target === target && m.kind === 'preference'
+              && m.text.normalize().trim().toLowerCase() === text.normalize().trim().toLowerCase())
+            if (same.some(m => m.status === 'active')) return 'existing'
+            if (same.some(m => m.status === 'revoked')) return 'revoked'
+            const prior = same[0]
+            const record: Memory = { id: prior?.id ?? randomUUID(), version: (prior?.version ?? 0) + 1,
+              sourceId: prior?.sourceId ?? ownerMessage, kind:'preference', scope:'agent', target, text, status:'active', updatedAt:this.now() }
+            if (JSON.stringify([...contextMemory(current, thread), record]).length > 16000) return 'full'
+            this.writeMemory(record)
+            this.bump()
+            return 'saved'
+          })
+        }
+        if (automatic && (grants.includes('suggestMemory') || grants.includes('saveMemory'))) {
+          const agentId = automatic.agent
+          automatic.propose = (text, scope = 'agent') => this.transaction(() => {
+            if (scope === 'project' && thread.kind !== 'project') throw new CommandError(400, 'Open a project first.')
+            const target = scope === 'project' ? thread.id : scope === 'agent' ? agentId : null
+            const kind = scope === 'agent' ? 'preference' : 'decision'
+            const prior = this.memory().find(m => m.scope === scope && m.target === target && m.kind === kind &&
+              m.text.normalize().trim().toLowerCase() === text.normalize().trim().toLowerCase())
+            if (prior) return prior.status === 'revoked' ? 'revoked' : 'existing'
+            this.writeMemory({id:randomUUID(), version:1, scope, target, sourceId:ownerMessage, kind,
+              status:'proposed', text, updatedAt:this.now()})
+            this.bump()
+          })
         }
         if (memory.length) this.db.prepare('UPDATE messages SET memoryRefs=? WHERE id=?')
           .run(JSON.stringify(memory.map(({id,version}) => ({id,version}))),messageId)
@@ -521,6 +571,19 @@ export class Store {
           throw new CommandError(400, 'Choose an available agent.')
         }
         return { threadId: this.addThread(command.title, 'chat', command.agentId ?? null, command.model, null) }
+      case 'createProject': {
+        const seed = this.db.prepare('SELECT id, name, role, avatar FROM agents WHERE id = ?').get(command.agentId) as Agent | undefined
+        if (!seed) throw new CommandError(400, 'Choose an available agent.')
+        const dm = this.db.prepare("SELECT model FROM threads WHERE kind = 'dm' AND agentId = ?").get(seed.id)
+        const model = this.profiles?.read(seed).profile?.defaultModel ?? dm?.model as Model | undefined ?? models[0]
+        const threadId = this.addThread(command.title, 'project', seed.id, model, null)
+        this.db.prepare('UPDATE threads SET workspaceId = ? WHERE id = ?').run(command.workspaceId, threadId)
+        return { threadId }
+      }
+      case 'moveProject':
+        if (this.thread(command.threadId).kind !== 'project') throw new CommandError(400, 'Only projects can be moved to a workspace.')
+        this.db.prepare('UPDATE threads SET workspaceId = ? WHERE id = ?').run(command.workspaceId, command.threadId)
+        return { threadId: command.threadId }
       case 'promote': {
         const source = this.message(command.sourceMessageId)
         // Two devices may accept the same suggestion under different command IDs.
@@ -564,6 +627,10 @@ export class Store {
           Object.assign(next, { contextAfter: throughId, undo: now.version })
         }
         if (command.type === 'finish') next.outcome = command.outcome
+        else if (command.handover) {
+          next.outcome = command.handover
+          if (next.outcome !== now.outcome) next.undo = now.version
+        }
         // Two devices may take the same step under different command IDs.
         if (next.archived === now.archived && next.contextAfter === now.contextAfter && next.outcome === now.outcome) return { threadId }
         if (now.version !== command.version) throw new CommandError(409, 'This project changed on another device. Check it before continuing.')
@@ -572,7 +639,7 @@ export class Store {
           throw new CommandError(409, 'Wait for the current response or stop it first.')
         }
         const last = this.db.prepare('SELECT id FROM messages WHERE threadId = ? ORDER BY seq DESC LIMIT 1').get(threadId)
-        if (last?.id !== throughId) throw new CommandError(409, 'New messages arrived. Check them before continuing.')
+        if ((last?.id ?? '') !== throughId) throw new CommandError(409, 'New messages arrived. Check them before continuing.')
         this.db.prepare(`INSERT INTO project_states (threadId, version, action, archived, contextAfter, outcome, undo, at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(threadId, now.version + 1, action, next.archived, next.contextAfter, next.outcome, next.undo, this.now())
@@ -598,7 +665,7 @@ export class Store {
         }
         return { threadId: command.threadId }
       case 'setTool': {
-        if (remote && ['workspace','full','dm-full','dm-workspace'].includes(command.tool)) throw new CommandError(403, 'Manage execution permissions on the host Mac.')
+        if (remote && ['workspace','full','dm-full','dm-workspace','full-everywhere'].includes(command.tool)) throw new CommandError(403, 'Manage execution permissions on the host Mac.')
         const row = this.db.prepare('SELECT tools,toolVersion FROM agents WHERE id = ?').get(command.agentId)
         if (!row || row.toolVersion !== command.version) throw new CommandError(409, 'Tool access changed. Check the current settings.')
         if (this.db.prepare(`SELECT 1 FROM runs r JOIN messages m ON m.id=r.messageId JOIN threads t ON t.id=m.threadId
@@ -612,10 +679,15 @@ export class Store {
           }
         }
         const tools = new Set<string>(JSON.parse(String(row.tools)))
-        if (command.enabled && command.tool === 'dm-full') tools.delete('dm-workspace')
-        if (command.enabled && command.tool === 'dm-workspace') tools.delete('dm-full')
-        if (command.enabled) tools.add(command.tool)
-        else tools.delete(command.tool)
+        if (command.enabled && command.tool === 'saveMemory') tools.delete('suggestMemory')
+        if (command.enabled && command.tool === 'suggestMemory') tools.delete('saveMemory')
+        const changes = command.tool === 'full-everywhere' ? ['full','dm-full'] : [command.tool]
+        for (const tool of changes) {
+          if (command.enabled && tool === 'dm-full') tools.delete('dm-workspace')
+          if (command.enabled && tool === 'dm-workspace') tools.delete('dm-full')
+          if (command.enabled) tools.add(tool)
+          else tools.delete(tool)
+        }
         this.db.prepare('UPDATE agents SET tools=?, toolVersion=toolVersion+1 WHERE id=?').run(JSON.stringify([...tools]), command.agentId)
         return {}
       }
@@ -648,6 +720,49 @@ export class Store {
         }
         return {}
     }
+  }
+
+  /** Finds a phrase in one agent's own completed live exchanges, newest first, under the rules prompt history follows. */
+  private recall(agentId: string, thread: Thread, model: Model, history: HistoryMode, shown: Set<string>, query: string, fact?: MemoryRef) {
+    const words = query.normalize('NFC').match(/[\p{L}\p{N}\p{M}]+/gu)
+    const matches: Recalled[] = []
+    if (!words) return { matches, incomplete: false }
+    const phrase = new RegExp('(?<![\\p{L}\\p{N}])' + words.join('[^\\p{L}\\p{N}]+') + '(?![\\p{L}\\p{N}])', 'iu')
+    const active = contextMemory(this.memory(), thread, fact)
+    const excerpt = (text: string, max: number) => {
+      const start = Math.max(0, Math.min(text.search(phrase) - 200, text.length - max))
+      const part = text.slice(start, start + max).replace(/^[\udc00-\udfff]|[\ud800-\udbff]$/g, '')
+      return (start ? '… ' : '') + part + (start + max < text.length ? ' …' : '')
+    }
+    const rows = this.db.prepare(`SELECT a.id, a.model, a.memoryRefs, a.createdAt, a.text AS reply, u.text AS owner, t.title, t.kind
+      FROM threads t JOIN messages a ON a.threadId = t.id
+      JOIN messages u ON u.seq = (SELECT max(seq) FROM messages WHERE threadId = a.threadId AND seq < a.seq)
+      WHERE t.agentId = ? AND a.role = 'assistant' AND a.status = 'completed' AND u.role = 'user' AND u.model = a.model
+        AND a.seq > coalesce((SELECT m.seq FROM project_states s LEFT JOIN messages m ON m.id = s.contextAfter
+          WHERE s.threadId = t.id ORDER BY s.version DESC LIMIT 1), 0)
+      ORDER BY a.seq DESC LIMIT ?`).iterate(agentId, RECALL.exchanges + 1) as Iterable<Record<string, string | number | null>>
+    let seen = 0
+    let scanned = 0
+    for (const row of rows) {
+      const from = row.model as Model
+      const owner = String(row.owner).normalize('NFC')
+      const reply = String(row.reply).normalize('NFC')
+      scanned += owner.length + reply.length
+      if (++seen > RECALL.exchanges || scanned > RECALL.scan) return { matches, incomplete: true }
+      if (shown.has(String(row.id)) || !providerFor(from) ||
+          (history === 'provider' && (providerFor(from) !== providerFor(model) || viaPaseo(from) !== viaPaseo(model)))) continue
+      // A reply can quote memory that was revoked or belongs to another project.
+      const refs = row.memoryRefs ? JSON.parse(String(row.memoryRefs)) as MemoryRef[] : []
+      if (refs.some(ref => !active.some(m => m.id === ref.id && m.version === ref.version))) continue
+      if (!phrase.test(owner) && !phrase.test(reply)) continue
+      const match: Recalled = {
+        source: { conversation: String(row.title), kind: row.kind as Thread['kind'], at: new Date(Number(row.createdAt)).toISOString(), messageId: String(row.id) },
+        owner: excerpt(owner, RECALL.owner), reply: excerpt(reply, RECALL.reply),
+      }
+      if (matches.length === RECALL.matches || JSON.stringify([...matches, match]).length > RECALL.size) return { matches, incomplete: true }
+      matches.push(match)
+    }
+    return { matches, incomplete: false }
   }
 
   private madeCut(cut: { threadId: string; library: string; name: string; revision: string }) {
@@ -727,6 +842,11 @@ function parse(input: unknown): Command {
     if (!models.includes(value) && !providerFor(value)) throw new CommandError(400, 'Unknown model')
     return value
   }
+  const workspace = () => {
+    const value = id('workspaceId')
+    if (!Object.hasOwn(workspaces, value)) throw new CommandError(400, 'Choose an available workspace.')
+    return value
+  }
   const type = fields.type as Command['type']
   switch (type) {
     case 'recover':
@@ -792,10 +912,10 @@ function parse(input: unknown): Command {
       }
       const action = fields.action as RunInput['action']
       if (action !== undefined && (!action || !providerFor(model()) ||
-        (action.visuals !== undefined && (action.visuals !== true || action.tool !== 'cut' || viaPaseo(model()) || providerFor(model()) !== 'codex')) ||
         typeof action.tool !== 'string' || (action.tool === 'auto' ? !!action.baseline : !Object.hasOwn(libraryTools, action.tool)) || typeof action.library !== 'string' ||
         !Array.isArray(action.files) || !action.files.length || action.files.length > 16 ||
-        action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string'))) {
+        action.files.some(f => !f || typeof f.name !== 'string' || typeof f.revision !== 'string') ||
+        ((action.visuals !== undefined || action.visualsTo !== undefined) && !framesAllowed(action, model())))) {
         throw new CommandError(400, 'Choose a live model and select files again.')
       }
       const refs = action?.references
@@ -807,9 +927,13 @@ function parse(input: unknown): Command {
       return { id: id('id'), type, execution, action, consult, fact, history: fields.history, threadId: id('threadId'), text: filled('text', 200_000), model: model(), confirmedPrompt: fields.confirmedPrompt === undefined ? undefined : string('confirmedPrompt', 400_000) }
     case 'create':
       return { id: id('id'), type, title: filled('title', 200).trim(), model: model(), agentId: fields.agentId === undefined ? undefined : id('agentId') }
+    case 'createProject':
+      return { id: id('id'), type, workspaceId: workspace(), title: filled('title', 200).trim(), agentId: id('agentId') }
+    case 'moveProject':
+      return { id: id('id'), type, threadId: id('threadId'), workspaceId: fields.workspaceId === null ? null : workspace() }
     case 'setTool':
       if (typeof fields.enabled !== 'boolean' || typeof fields.version !== 'number' || !Number.isSafeInteger(fields.version) ||
-          typeof fields.tool !== 'string' || (!Object.hasOwn(agentTools, fields.tool) && !fields.tool.startsWith('delegate/'))) throw new CommandError(400, 'Invalid tool setting')
+          typeof fields.tool !== 'string' || (fields.tool !== 'full-everywhere' && !Object.hasOwn(agentTools, fields.tool) && !fields.tool.startsWith('delegate/'))) throw new CommandError(400, 'Invalid tool setting')
       return { id: id('id'), type, agentId: id('agentId'), tool: fields.tool, enabled: fields.enabled, version: fields.version }
     case 'importAgent':
       if (!Array.isArray(fields.skills)) throw new CommandError(400, 'Invalid skills')
@@ -839,10 +963,15 @@ function parse(input: unknown): Command {
     case 'project': {
       const { version, action } = fields
       if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) throw new CommandError(400, 'Invalid project version')
-      const target = { id: id('id'), threadId: id('threadId'), version, throughId: id('throughId') }
+      const target = { id: id('id'), threadId: id('threadId'), version,
+        throughId: fields.throughId === '' && (action === 'archive' || action === 'unarchive') && type === 'project' ? '' : id('throughId') }
       if (type === 'finish') return { ...target, type, outcome: filled('outcome', MAX_OUTCOME).trim() }
       if (action !== 'archive' && action !== 'unarchive' && action !== 'fresh' && action !== 'restore') {
         throw new CommandError(400, 'Invalid project action')
+      }
+      if (fields.handover !== undefined) {
+        if (action !== 'fresh') throw new CommandError(400, 'A handover starts fresh context.')
+        return { ...target, type, action, handover: filled('handover', MAX_OUTCOME).trim() }
       }
       return { ...target, type, action }
     }

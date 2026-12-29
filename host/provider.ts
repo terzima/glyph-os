@@ -1,11 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Execution, ProjectAssets, Agent, Model, ToolRequest, TurnResult } from '../contracts/index.ts'
+import type { Artifact, Execution, Recalled, ProjectAssets, Agent, Model, ToolRequest, TurnResult } from '../contracts/index.ts'
 
 export type PaseoCheckpoint = { agentId: string; workspaceId: string }
 export type RunInput = {
   checkpoint?(handle: PaseoCheckpoint): void
   execution?: { mode: Execution; folder: string; personal?: true }
-  automatic?: { projectFolder?: string; propose?(text: string): void; assets?: ProjectAssets; agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
+  automatic?: {
+    brainQuery?: string
+    project?: boolean
+    drafts?: Artifact[]; recall?(query: string): { matches: Recalled[]; incomplete: boolean }; projectFolder?: string; propose?(text: string, scope?: 'agent' | 'project' | 'workspace'): void | 'existing' | 'revoked'; savePreference?(text: string): 'saved' | 'existing' | 'revoked' | 'full'; assets?: ProjectAssets; agent: string; remote: boolean; delegated?: boolean; stillAllowed?(agent: string): boolean; team?: { peer: Agent; model: Model }[] }
   threadId?: string
   continuation?: { context: string; previous: string[]; request: string }
   webSearch?: boolean

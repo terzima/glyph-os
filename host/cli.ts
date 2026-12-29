@@ -183,7 +183,7 @@ export async function checkAccount(provider: CliProvider): Promise<AccountState>
 }
 
 export async function runChat(provider: CliProvider, prompt: string, signal: AbortSignal, modelId?: string, images: Buffer[] = [], webSearch = false): Promise<ChatResult> {
-  if (images.length && provider !== 'codex') throw new Error('Only Codex accepts images')
+  if (images.length && provider === 'google') throw new Error('Only Codex and Claude accept images')
   if (webSearch && provider !== 'codex') throw new Error('Only Codex can search the web')
   if (modelId !== undefined && !validModelId(modelId)) throw new Error('Invalid model identifier')
   signal.throwIfAborted()
@@ -211,6 +211,15 @@ export async function runChat(provider: CliProvider, prompt: string, signal: Abo
       cachedInputTokens: cached,
       outputTokens: count(usage?.output_tokens),
     })
+  }
+  if (provider === 'claude' && images.length) {
+    // Only stream input carries pictures, and it needs stream output. They travel over stdin and never touch the disk.
+    const streamed = args.map((arg, index) => args[index - 1] === '--output-format' ? 'stream-json' : arg)
+    const content = [{ type: 'text', text: prompt }, ...images.map(image =>
+      ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image.toString('base64') } }))]
+    const { code, stdout } = await run(file, [streamed[0], '--input-format', 'stream-json', '--verbose', ...streamed.slice(1)], CHAT_MS, signal,
+      JSON.stringify({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }) + '\n', modelId ? claudePinned : {})
+    return claudeResult(code, stdout.split('\n').findLast(line => parse(line)?.type === 'result') ?? '')
   }
   // `--image` takes several values. One `=` each keeps it from taking the `-` that reads the prompt from stdin.
   const attached = images.map((_, index) => `--image=${imageName(index)}`)

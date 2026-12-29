@@ -87,3 +87,10 @@ export function applyTheme(background: string, dark: boolean) {
 
 /** Lets the text box grow with its content. The composer frame shows focus instead of an outline. */
 export const growingInput: object = { fieldSizing: 'content', outlineStyle: 'none' }
+
+export async function downloadVideo(url: string, name: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+}

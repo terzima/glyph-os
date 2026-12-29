@@ -1,7 +1,9 @@
-import { useImperativeHandle, useRef } from 'react'
+import { useImperativeHandle, useRef, useState } from 'react'
+import { Button } from './ui'
 import type { ReviewPlayerProps } from './ReviewPlayer'
 
 export function ReviewPlayer({ ref, name, url, hidden, onMedia }: ReviewPlayerProps) {
+  const [actual, setActual] = useState(false)
   const video = useRef<HTMLVideoElement>(null)
 
   useImperativeHandle(ref, () => ({
@@ -23,7 +25,12 @@ export function ReviewPlayer({ ref, name, url, hidden, onMedia }: ReviewPlayerPr
     focus: () => video.current!.focus(),
   }), [])
 
-  return <video ref={video} src={url} controls playsInline preload="auto" tabIndex={0} aria-label={`Draft video ${name}`} data-testid="review-video"
+  return <>
+    {!hidden && <Button label={actual ? 'Fit video' : 'Actual size'} testID="review-size" onPress={() => setActual(value => !value)} />}
+    <div hidden={hidden} style={{ overflow: 'auto', flexShrink: 0, width: '100%', maxHeight: '96dvh', backgroundColor: '#000', borderRadius: 14 }}>
+    <video ref={video} src={url} controls playsInline preload="auto" tabIndex={0} aria-label={`Draft video ${name}`} data-testid="review-video"
     onLoadedMetadata={() => onMedia('ready')} onError={() => onMedia('failed')}
-    style={{ display: hidden ? 'none' : 'block', flexShrink: 0, width: '100%', maxHeight: '50dvh', objectFit: 'contain', borderRadius: 14, backgroundColor: '#000' }} />
+      style={{ display: 'block', margin: 'auto', width: actual ? 'auto' : '100%', maxWidth: 'none', maxHeight: actual ? 'none' : '96dvh', objectFit: 'contain' }} />
+    </div>
+  </>
 }

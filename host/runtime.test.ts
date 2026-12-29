@@ -88,10 +88,15 @@ test('frames reach Codex only after an explicit opt-in', { skip, timeout: 60_000
 test('refuses to share frames with another route, tool or changed file', { skip, timeout: 60_000 }, async t => {
   const { action, calls, folder, send, temporary } = await setup(t)
   const visuals = { ...action, visuals: true as const }
-  for (const model of ['Claude Code', 'Google · Antigravity', 'paseo/codex/gpt-test'] as Model[]) {
-    assert.match((await send(visuals, model)).error, /direct Codex/, model)
+  // Without a named route, sharing was agreed for direct Codex. A model switch must not redirect it.
+  for (const model of ['Claude Code', 'Google · Antigravity', 'paseo/codex/gpt-test', 'paseo/claude/test'] as Model[]) {
+    assert.match((await send(visuals, model)).error, /not shared with this model/, model)
   }
-  assert.match((await send({ ...visuals, tool: 'read' })).error, /direct Codex/)
+  for (const [visualsTo, model] of [['claude', 'Codex · ChatGPT'], ['paseo/claude', 'claude/test'], ['paseo/claude', 'paseo/codex/test'], ['codex', 'paseo/codex/test']] as const) {
+    assert.match((await send({ ...visuals, visualsTo }, model)).error, /not shared with this model/, visualsTo + ' ' + model)
+  }
+  assert.match((await send({ ...visuals, tool: 'read' })).error, /not shared with this model/)
+  assert.match((await send({ ...visuals, tool: 'auto', files: [{ name: 'notes.md', revision: '1' }] })).error, /not shared with this model/)
   assert.match((await send({ ...visuals, library: 'other' })).error, /library folder has changed/)
   assert.equal((await send({ ...visuals, files: [{ name: '../clip.mp4', revision: 'x' }] })).state, 'failed')
   utimesSync(join(folder, 'clip.mp4'), 1, 1)

@@ -353,3 +353,11 @@ async function save(folder: string, name: string, segments: Segment[], videoTime
     await rm(temporary, { force: true }).catch(() => {})
   }
 }
+
+/** Reuse timings for this exact source without starting another transcription during export. */
+export function cachedSpeech(folder: string, name: string, signal: AbortSignal) {
+  return withVideo(folder, name, signal, async video => {
+    const report = await recall(await revision(video))
+    return report?.truncated ? undefined : report?.words
+  })
+}

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
+import { frameRoutes } from '../contracts'
 import type { LibraryInfo, MediaSelection, ProjectFile, ToolRequest } from '../contracts'
 import { Interrupted, type GlyphClient } from './connection'
 import { nameIssue } from './DocumentEditor'
 import { host } from './platform'
+import { Download } from './Download'
 import { DropZone } from './DropZone'
 import { pickFile, pickVideo, type PickedFile, type PickFile } from './pickFile'
 import { libraryIssue, progressOf, sendFile } from './pickFileUpload'
@@ -179,8 +181,8 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
         : !eligible.length ? `Attach up to ${most(matching)} files${references.length ? ', counting references' : ''}.` : ''
   const music = (name: string) => /\.(mp3|m4a|wav)$/i.test(name)
   const tracks = picked.filter(f => music(f.name))
-  const problem = drafting && tracks.length && (tracks.length > 1 || tracks.length === picked.length)
-    ? 'Select video clips and up to one music track.'
+  const problem = drafting && tracks.length && (tracks.length > 8 || tracks.length === picked.length)
+    ? 'Select video clips and up to eight audio files.'
     : auto ? autoProblem : !tool ? 'Choose a tool.'
     : revising && !same(picked, selection.files) ? 'This draft’s source footage changed, so it can’t be revised. Close Library and remove the revision to start again.'
     : !picked.length ? drafting ? 'Choose at least one clip to edit.' : 'Choose at least one file.'
@@ -196,7 +198,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   }
   const autoDisclosure = !total ? 'Choose documents or videos, attach them, then just ask.'
     : eligible.some(({ id }) => id === 'read') ? 'The names and text of these documents go to your model so it can reply.'
-      : `Timing, format and any speech transcripts from these videos${references.length ? ' and references' : ''} go to your model. It can reply${cut && eligible.includes(cut) ? ' or render a new draft' : ''}. No video, audio or still frames are sent.`
+      : `Timing, format and any speech transcripts from these videos${references.length ? ' and references' : ''} go to your model. It can reply${cut && eligible.includes(cut) ? ' or render a new draft' : ''}. No video${drafting ? ' or audio is' : ', audio or still frames are'} sent.`
   const disclosure = !auto ? tool?.description : tools.length && (!problem || !total) ? autoDisclosure : ''
 
   const toggle = ({ name, revision }: ProjectFile) => {
@@ -209,12 +211,12 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
   const clips = picked.filter(f => !music(f.name))
   const summary = !drafting ? `${picked.length} selected`
     : `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'} to edit: ${namesOf(clips)}`
-      + (tracks.length ? `\nMusic: ${namesOf(tracks)}` : '')
+      + (tracks.length ? `\nAudio: ${namesOf(tracks)}` : '')
       + (references.length ? `\n${references.length} for reference only: ${namesOf(references)}` : '')
   // Sharing was agreed for one exact selection, so any change asks again.
-  const unchanged = tool?.id === selection?.tool && info?.id === selection?.library && same(picked, selection?.files) && same(references, selection?.references ?? [])
-  const sharing = !drafting || auto ? '' : !selection?.visuals ? 'Still frames: not shared. Direct Codex can turn this on beside your message.'
-    : unchanged ? `Still frames: shared with Codex from ${references.length ? 'clips and references' : 'clips'}.`
+  const unchanged = (tool?.id ?? (auto ? AUTO : undefined)) === selection?.tool && info?.id === selection?.library && same(picked, selection?.files) && same(references, selection?.references ?? [])
+  const sharing = !drafting ? '' : !selection?.visuals ? 'Still frames: not shared. Claude and Codex can turn this on beside your message.'
+    : unchanged ? `Still frames: up to 24 shared with ${frameRoutes[selection.visualsTo ?? 'codex']} from ${references.length ? 'clips and references' : 'clips'}.${selection.visualsTo?.startsWith('paseo/') ? ' Paseo keeps copies on the host Mac.' : ''}`
       : 'Still frames: sharing turns off because the selection changed. Turn it on again beside your message.'
   const files = info?.files ?? []
 
@@ -296,7 +298,7 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
             onPress={() => { if (auto || tool) onUse({
               tool: tool?.id ?? AUTO, library: info.id, files: picked,
               ...(references.length ? { references } : {}), ...(revising ? { baseline: revising } : {}),
-              ...(!auto && unchanged && selection?.visuals ? { visuals: true } : {}),
+              ...(drafting && unchanged && selection?.visuals ? { visuals: true, visualsTo: selection.visualsTo } : {}),
             }) }} />
         </View>
       </View> : null}>
@@ -363,14 +365,14 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
             const order = picked.findIndex(({ name }) => name === file.name) + 1
             const reference = references.findIndex(({ name }) => name === file.name) + 1
             const mark = order ? String(order) : reference ? `R${reference}` : ''
-            const role = order && music(file.name) ? 'Music track' : reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
+            const role = order && music(file.name) ? 'Audio' : reference ? 'Reference only' : order && revising ? 'Footage in this draft' : ''
             const blocked = mark ? '' : !file.revision ? 'Can’t be used yet. Try refreshing.'
               : drafting && adding === 'reference' && music(file.name) ? 'References must be videos'
               : auto ? autoBlock(file.name) : tool && !accepts(tool, file.name) ? `Not supported by ${tool.label}`
                 : tool && tool.limit > 1 && total >= tool.limit ? `Limit of ${tool.limit} reached` : ''
             const asset = project && !elsewhere ? savedAs(file.name) : undefined
             const detail = [blocked || role, asset ? `Project ${asset.role === 'files' ? 'source' : 'reference'}${asset.state === 'changed' ? ', changed since saved' : ''}` : ''].filter(Boolean).join(' · ')
-            return <View key={file.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            return <View key={file.name} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
               <Pressable role="checkbox" aria-checked={Boolean(mark)} aria-label={reference ? `${file.name}, reference ${reference}` : order ? `${file.name}, number ${order}` : blocked ? `${file.name}, ${blocked}` : file.name}
                 testID={`library-file-${file.name}`} disabled={!ready || Boolean(blocked) || Boolean(order && revising)} onPress={() => toggle(file)}
                 style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, borderRadius: 11, backgroundColor: mark ? colors.soft : 'transparent', opacity: blocked ? 0.5 : 1 }}>
@@ -384,6 +386,8 @@ export function LibrarySheet({ allowed, client, narrow, onClose, selection, init
               </Pressable>
               {file.revision && /\.(mp4|mov|webm|m4v)$/i.test(file.name)
                 ? <Button label="Play" tone="accent" testID={'play-' + file.name} onPress={() => onPlay(info.id, file)} /> : null}
+              {file.revision && /\.mp4$/i.test(file.name)
+                ? <Download client={client} library={info.id} name={file.name} revision={file.revision} compact /> : null}
               {host && <Button label={`Show ${file.name} in Finder`} testID={`library-reveal-${file.name}`} disabled={!ready} onPress={() => void reveal(info.id, file.name)}>
                 <Txt size={13} tone="muted">Show</Txt>
               </Button>}

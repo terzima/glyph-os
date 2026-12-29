@@ -15,7 +15,7 @@ const stubs = {
   'expo-secure-store': `export const getItemAsync = async key => device.secrets.get(key) ?? null
     export const setItemAsync = async (key, value) => { if (device.locked) throw Error('locked'); device.secrets.set(key, value) }
     export const deleteItemAsync = async key => { device.secrets.delete(key) }`,
-  'react-native': 'export const AppState = {}, Platform = {}, ScrollView = null, TextInput = null, View = null',
+  'react-native': 'export const AppState = {}, Linking = {}, Platform = {}, ScrollView = null, TextInput = null, View = null',
   './ui': 'export const Button = null, Logo = null, Txt = null, useColors = null',
 }
 registerHooks({

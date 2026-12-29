@@ -20,6 +20,7 @@ const SECTIONS = [['profile', 'Profile'], ['instructions', 'Instructions'], ['sk
 type Section = (typeof SECTIONS)[number][0]
 
 const EXECUTION = ['workspace', 'full', 'dm-workspace', 'dm-full']
+const MEMORY = ['suggestMemory', 'saveMemory', 'recall']
 const LOOKUPS = ['web', 'knowledge', 'inventory', 'automaticMcp']
 
 type ProfileAction = Omit<Extract<Command, { type: 'profile' }>, 'id'>
@@ -122,9 +123,9 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
   const close = () => (dirty || busy ? setLeaving(true) : onClose())
 
   function permission(id: string, label: string) {
-    const enabled = agent.tools?.includes(id)
+    const enabled = id === 'full-everywhere' ? ['full','dm-full'].every(grant => agent.tools?.includes(grant)) : agent.tools?.includes(id)
     const { title, detail } = splitLabel(label)
-    const macOnly = EXECUTION.includes(id) && !localHost
+    const macOnly = (id === 'full-everywhere' || EXECUTION.includes(id)) && !localHost
     return <View key={id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Txt weight="500">{title}</Txt>
@@ -226,18 +227,20 @@ export function AgentSheet({ client, agent, index, narrow, onClose, onSave, onTo
 
       {section === 'tools' ? <View style={{ gap: 12 }}>
         <Txt size={13} tone="muted">Changes apply immediately across this agent’s chats and projects. Provider software may have its own file access.</Txt>
-        <Group title="Files and media">{tools.filter(([id]) => !LOOKUPS.includes(id) && !EXECUTION.includes(id)).map(([id, { label }]) => permission(id, label))}</Group>
+        <Group title="Memory">{tools.filter(([id]) => MEMORY.includes(id)).map(([id, { label }]) => permission(id, label))}</Group>
+        <Group title="Files and media">{tools.filter(([id]) => !MEMORY.includes(id) && !LOOKUPS.includes(id) && !EXECUTION.includes(id)).map(([id, { label }]) => permission(id, label))}</Group>
         <Group title="Lookups" detail="Web search lets direct Codex send queries to the internet during ordinary chats. It stays off for attachments and consultations.">
           {tools.filter(([id]) => LOOKUPS.includes(id)).map(([id, { label }]) => permission(id, label))}
-          <Txt size={13} tone="muted">Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
+          <Txt size={13} tone="muted">Recall searches this agent’s earlier chats on the current provider and connection by default. Fresh starts skip recall. Native execution also includes the provider’s own tools. Automatic access allows up to three lookups and four model calls per message. It runs separately from web search, attachments and consultations. Turn off automatic lookups to resume web search.</Txt>
         </Group>
-        {execution.length ? <Group title="Native execution" detail={`Paseo can run tools for ${agent.name}. Project modes apply once. Chat and DM modes stay on for ordinary messages on this Mac.`}>
-          <Txt size={13} tone="muted">Choose a project mode per message under Context & access. Workspace runs in the project folder and can change existing files. Full access can run commands and change files anywhere your Mac account can. Use it only in Glyph on the host Mac, with instructions and files you trust.</Txt>
+        {execution.length ? <Group title="Mac access" detail="Full access lets this agent run commands and change any file your Mac account can access. Only enable it for trusted agents.">
           {localHost ? null : <Txt size={13} testID="execution-local-only">Change these in Glyph on the host Mac.</Txt>}
+          {permission('full-everywhere', 'Full access everywhere · Default for Paseo projects, chats and DMs on this Mac. Switch it off in any conversation.')}
+          <Txt weight="600">Projects</Txt>
           {execution.filter(([id]) => !id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
-          <Txt weight="600">Chats and direct messages on this Mac</Txt>
-          <Txt size={13} tone="muted">Choose one default or turn both off for Chat. Both use the same agent folder. Attachments, consultations and paired devices stay in Chat. Choose Chat in Context & access to skip execution once.</Txt>
+          <Txt weight="600">Chats and DMs</Txt>
           {execution.filter(([id]) => id.startsWith('dm-')).map(([id, { label }]) => permission(id, label))}
+          <Txt size={13} tone="muted">Native runs start fresh and keep enabled Glyph tools, including memory and project editing. Attachments and consultations always use Glyph tools.</Txt>
         </Group> : null}
         <McpAccess client={client} agent={agent} />
         <Group title="Automatic delegation through Paseo" detail={`Allow ${agent.name} to send a focused brief to these specialists during ordinary Paseo chats. Briefs can contain chat details. Each gets their profile and any separately authorized delegated lookups. They cannot delegate further.`}>

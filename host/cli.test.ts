@@ -184,7 +184,7 @@ test('each turn rechecks the account, isolates the CLI and keeps the prompt off 
   }
 })
 
-test('attaches images to Codex only, as private files removed after the turn', async t => {
+test('attaches images as private files for Codex and over stdin for Claude', async t => {
   await t.test('codex', async t => {
     const cli = fake(t, 'codex', signedIn.codex, { stdout: codexReply })
     await runChat('codex', 'Look', signal, 'gpt-test')
@@ -204,7 +204,24 @@ test('attaches images to Codex only, as private files removed after the turn', a
   })
   await t.test('claude', async t => {
     const cli = fake(t, 'claude', signedIn.claude, { stdout: JSON.stringify(claudeReply) })
-    await assert.rejects(runChat('claude', 'Look', signal, undefined, [Buffer.from('one')]), /Only Codex/)
+    await runChat('claude', 'Look', signal, 'claude-test')
+    const plain = cli.calls().at(-1)
+    assert.deepEqual(await runChat('claude', 'Look', signal, 'claude-test', [Buffer.from('one'), Buffer.from('two')]), {
+      text: 'Hello', model: 'claude-test', inputTokens: 17, cachedInputTokens: 10, cacheWriteTokens: 5, outputTokens: 3, apiUsd: 0.25,
+    })
+    const call = cli.calls().at(-1)
+    const format = plain.args.indexOf('--output-format') + 1
+    assert.deepEqual(call.args, ['--print', '--input-format', 'stream-json', '--verbose', ...plain.args.with(format, 'stream-json').slice(1)])
+    const { type, message } = JSON.parse(call.input)
+    assert.equal(type, 'user')
+    assert.deepEqual(message.content[0], { type: 'text', text: 'Look' })
+    assert.deepEqual(message.content.slice(1).map((block: any) => [block.type, block.source.media_type, Buffer.from(block.source.data, 'base64').toString()]),
+      [['image', 'image/jpeg', 'one'], ['image', 'image/jpeg', 'two']])
+    assert.deepEqual(call.files, [])
+  })
+  await t.test('google', async t => {
+    const cli = fake(t, 'agy', { stdout: '{"limits":[{}]}' })
+    await assert.rejects(runChat('google', 'Look', signal, undefined, [Buffer.from('one')]), /Only Codex and Claude/)
     assert.deepEqual(cli.calls(), [])
   })
 })

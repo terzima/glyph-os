@@ -10,16 +10,20 @@ type Props = {
   state: ClientState
   currentId: string | null
   onOpen(threadId: string): void
+  onMarketing(): void
+  narrow: boolean
   onNewChat(): void
   onSettings(): void
   onCancel(message: Message): void
 }
 
-export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings, onCancel }: Props) {
+export function Sidebar({ brand, state, currentId, onOpen, onMarketing, narrow, onNewChat, onSettings, onCancel }: Props) {
   const colors = useColors()
   const { agents, threads, messages } = state.snapshot!
   const [showArchived, setShowArchived] = useState(false)
   const projects = threads.filter((thread) => thread.kind === 'project' && !thread.work?.archived)
+  const videos = projects.filter(thread => thread.workspaceId === 'marketing')
+  const other = projects.filter(thread => !thread.workspaceId)
   const archived = threads.filter((thread) => thread.work?.archived)
   const chats = threads.filter((thread) => thread.kind === 'chat')
 
@@ -81,13 +85,21 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
         <Button label="New chat" icon="plus" iconOnly tone="accent" kind="soft" testID="new-chat" onPress={onNewChat} />
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 10, paddingTop: 8, paddingBottom: 24 }}>
+        <Txt role="heading" size={12} weight="600" tone="muted" style={{paddingHorizontal:10,marginBottom:4}}>{narrow ? 'Chats' : 'Agents'}</Txt>
         <View style={{ gap: 2 }} testID="agent-list">
           {agents.map((agent, index) => {
             const dm = threads.find((thread) => thread.kind === 'dm' && thread.agentId === agent.id)
             return dm && row(dm, agent.name, `agent-${agent.id}`, agent.role, <Avatar emoji={agent.avatar} index={index} />)
           })}
         </View>
-        {section('Projects', projects.map(project))}
+        {!narrow && section('Workspaces', [
+          <Button key="marketing" label="Marketing" icon="folder" testID="workspace-marketing" onPress={onMarketing}
+            kind={currentId === 'marketing' || videos.some(t=>t.id===currentId) ? 'soft' : 'plain'}
+            style={{justifyContent:'flex-start',paddingHorizontal:12,gap:12}}>
+            <Txt weight="600" style={{flex:1}}>Marketing</Txt><Txt tone="muted" size={13}>{videos.length}</Txt>
+          </Button>,
+        ])}
+        {section('Projects', other.map(project))}
         {section('Chats', chats.map(chat))}
         {archived.length ? (
           <View style={{ marginTop: 20, gap: 2 }}>
@@ -100,6 +112,10 @@ export function Sidebar({ brand, state, currentId, onOpen, onNewChat, onSettings
         ) : null}
       </ScrollView>
       <Activity state={state} onOpen={onOpen} onCancel={onCancel} />
+      {narrow && <View style={{padding:8,flexDirection:'row',alignItems:'center',borderTopWidth:1,borderColor:colors.line}}>
+        <Txt weight="600" tone="accent" style={{flex:1,textAlign:'center'}}>Chats</Txt>
+        <Button label="Workspaces" icon="folder" testID="workspace-marketing" onPress={onMarketing} style={{flex:1}} />
+      </View>}
     </>
   )
 }

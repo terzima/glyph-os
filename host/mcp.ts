@@ -1,7 +1,7 @@
 // Read tools from MCP servers the owner has set up in <data>/mcp.json. No request can change that file or choose a command.
 import { constants, open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { FileError } from './files.ts'
 
 /** One agent, one server command, one tool. `env` can hold secrets and never leaves the host. */
@@ -17,6 +17,7 @@ const MAX_FILE = 64 * 1024
 const MAX_ARGS = 16 * 1024
 const MAX_TEXT = 64_000
 let calling = false
+let recalling = false
 
 const invalid = (reason: string) => new FileError(409, `Check mcp.json on the Mac. ${reason}`)
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
@@ -78,7 +79,7 @@ export async function callMcpTool(directory: string, agent: string, id: unknown,
     if (Object.keys(args).length !== 1 || !text(args.query) || args.query.length > 500) {
       throw new FileError(400, 'Provide only a search query of up to 500 characters.')
     }
-    parameters = { project: grant.project, query: args.query, page_size: 5, output_format: 'json' }
+    parameters = projectSearch(grant.project, args.query)
   }
   if (calling) throw new FileError(409, 'Another tool is still running. Try again when it finishes.')
   calling = true
@@ -86,6 +87,25 @@ export async function callMcpTool(directory: string, agent: string, id: unknown,
     return await run(grant, parameters, signal)
   } finally {
     calling = false
+  }
+}
+
+const projectSearch = (project: string, query: string) => ({ project, query, page_size: 5, output_format: 'json' })
+
+// Exactly what scripts/brain.py installs. Other servers may send a query off this Mac.
+const localBrain = ({ tool, command, args }: Grant) => tool === 'bm_search' && args.length === 2 && args[1] === 'serve'
+  && isAbsolute(args[0]!) && basename(args[0]!) === 'brain.py' && command === join(dirname(args[0]!), 'venv/bin/python')
+
+/** Host-initiated search of the shared brain. Undefined when it isn't granted or one is already running. */
+export async function searchBrain(directory: string, agent: string, remote: boolean, query: string, signal: AbortSignal) {
+  const grant = (await grants(directory, agent, remote)).find(grant => grant.automatic && grant.project && localBrain(grant))
+  // Its own lock, so a slow background search never makes a requested tool call fail as busy.
+  if (!grant?.project || recalling) return
+  recalling = true
+  try {
+    return { project: grant.project, raw: await run(grant, projectSearch(grant.project, query), signal) }
+  } finally {
+    recalling = false
   }
 }
 

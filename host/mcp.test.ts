@@ -18,7 +18,9 @@ log({ pid: process.pid })
 const read = { annotations: { readOnlyHint: true }, inputSchema: { type: 'object' } }
 const text = text => ({ content: [{ type: 'text', text }] })
 const answers = {
-  bm_search: args => text(JSON.stringify(args)),
+  bm_search: args => text(JSON.stringify(args.query === 'bounded' ? { results: Array(8).fill({
+    file_path:'Campaign.md', matched_chunk:'approved opening', content:'unneeded whole file', score:0.9
+  }) } : args)),
   day: ({ day }) => text('Events on ' + day),
   leak: () => text('https://example.test/?key=' + process.env.TOKEN),
   problem: () => ({ ...text('Unknown day for ' + process.env.TOKEN), isError: true }),
@@ -200,4 +202,20 @@ test('delegated reads require an independent grant and respect paired access', a
   await assert.rejects(lookup(true), {status:403})
   assert.deepEqual(lines(),[])
   assert.equal(await lookup(),'Events on Friday')
+})
+
+test('automatic shared notes supply bounded source excerpts without whole documents', async t => {
+  const {folder, grant, save} = setup(t)
+  save(grant('bm_search', {project:'shared', automatic:true}))
+  const {runAutomatic} = await import('./automatic.ts')
+  const {Library} = await import('./library.ts')
+  const answer = await runAutomatic(folder, new Library(folder,false), {agent:'doug',remote:false},
+    ['automaticMcp'],signal,()=>{}, async (prompt, round) => {
+      if (!round) return {text:'GLYPH_TOOL\n{"id":"mcp/bm_search","args":{"query":"bounded"}}'}
+      assert.equal(prompt.split('shared/Campaign.md').length - 1, 5)
+      assert.match(prompt,/approved opening/)
+      assert.doesNotMatch(prompt,/unneeded whole file/)
+      return {text:'ok'}
+    })
+  assert.equal(answer.text,'ok')
 })
