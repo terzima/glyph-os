@@ -1,5 +1,6 @@
 // Repository lint: local markdown links and journey IDs.
 // `--staged` reads only the Git index; otherwise tracked and untracked nonignored files.
+import { checkLicenses } from './licenses.mjs';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -76,6 +77,8 @@ const readRequired = (path) => {
   if (!read) errors.push(`${path}: required file is missing`);
   return read?.() ?? '';
 };
+
+checkLicenses(readRequired, errors)
 
 const ids = [...prose(readRequired('docs/testing.md')).matchAll(/^\|\s*(J\d+)\s*\|/gm)].map((m) => m[1]);
 for (let n = 1; n <= 8; n++) {

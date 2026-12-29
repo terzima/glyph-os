@@ -68,3 +68,14 @@ The host uses the official [MCP TypeScript client](https://github.com/modelconte
 ## Before adoption
 
 Record behavior, alternatives, upstream URL, version or commit, paths, SPDX and copyright, notices, transitive and asset review, owner, local patches, update and replacement procedure. Prefer public packages and lockfiles. Preserve notices and a pristine snapshot for vendored code. Review unclear, reciprocal or paid terms before adoption. Measure load cost, offline behavior, testability, maintenance and removal in an isolated synthetic experiment. Reject hidden account, router, storage or business ownership. Record rejected options with reasons to revisit.
+
+## License checks
+
+[Apache 2.0](../LICENSE) covers Glyph OS. Keep upstream licenses, attribution and required notices with redistributed components. The [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/LICENSE) retains some MIT material alongside Apache 2.0.
+
+Run `npm ci --ignore-scripts` then `npm run licenses` with Node 26 and stable Cargo. The command checks both npm lockfiles, all resolved desktop crates and the pinned Paseo and Basic Memory versions. GitHub Actions runs it on pushes and pull requests. The repository check and pre-commit hook cover the npm metadata, external pins and project license without needing Rust.
+
+- `dist/third-party.tsv` lists locked packages including build tools and platform variants. External entries describe direct integrations only. Check the installed FFmpeg build with `ffmpeg -L`.
+- `dist/third-party-notices.txt` collects top-level license and notice files from installed production npm packages and resolved crates. Regenerate on each shipping platform. Check for embedded code, missing notices, source offers and assets against the actual bundle before distributing it. CI artifacts are review aids.
+- Unknown licenses fail review. Verify the upstream terms, version and distribution path before changing the policy in [the checker](../scripts/licenses.mjs). Keep exceptions narrow. For node-forge use the BSD option.
+- Install [Basic Memory](https://github.com/basicmachines-co/basic-memory) separately under AGPL-3.0-or-later. The optional [Remotion renderer](https://www.remotion.dev/license) has separate eligibility terms. Eight pinned renderer packages lack license metadata, including compositor binaries. Keep them outside the app bundle and review their terms before any redistribution. Do not infer permission from the installer exception.

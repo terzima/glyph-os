@@ -1,0 +1,24 @@
+name: Licenses
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run licenses
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: third-party-licenses
+          path: |
+            dist/third-party.tsv
+            dist/third-party-notices.txt
+          if-no-files-found: error

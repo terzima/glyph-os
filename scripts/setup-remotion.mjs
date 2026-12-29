@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+console.log('Optional Remotion renderer uses separate terms. Check eligibility before use at https://www.remotion.dev/license')
 const root = join(homedir(), '.local/share/glyph-os')
 const target = join(root, 'remotion')
 mkdirSync(root, { recursive: true, mode: 0o700 })
