@@ -7,7 +7,7 @@ The owner can ask a chief of staff to coordinate work or contact a specialist di
 ## Two everyday paths
 
 - **Inbox.** Phone opens to a short list of direct conversations. Tap a replaceable avatar to continue messaging. No project setup. Desktop keeps quick access to agents and open work. New chat can use a provider and model without an agent identity. Support long editable dictation, pause, resume and draft recovery. Never send on silence.
-- **Workbench.** A person may start work directly or accept an agent's suggestion. Declining leaves the chat intact. Accepting opens a persistent project in a new tab with a fresh thread and an explicit selection of context. Closing a tab hides a view. Finishing work saves outcomes and archives its thread. Neither removes history. A phone uses screens for the same work.
+- **Workbench.** Marketing is a workspace. Each video is a project with its own conversation, footage, references and cuts. A person may start work directly or accept an agent's suggestion. Declining leaves the chat intact. Accepting opens a persistent project in a new tab with a fresh thread and an explicit selection of context. Closing a tab hides a view. Finishing work saves outcomes and archives its thread. Neither removes history. A phone uses screens for the same work.
 - Dark first, optional light, Glyph blue and warm yellow, restrained borders, no pink accents. The symbol remains exploratory. Focus is a layout option. No separate product mode is required.
 
 ## What good collaboration looks like
