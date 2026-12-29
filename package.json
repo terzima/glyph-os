@@ -9,6 +9,7 @@
   },
   "packageManager": "npm@11.21.3",
   "scripts": {
+    "brain:setup": "python3 scripts/brain.py",
     "paseo:setup": "node scripts/setup-paseo.mjs",
     "remotion:setup": "node scripts/setup-remotion.mjs",
     "test": "npm run check && npm run test:journey",
@@ -20,6 +21,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
     "@napi-rs/canvas": "1.2.1",
     "expo": "58.1.5",
     "expo-audio": "58.0.12",

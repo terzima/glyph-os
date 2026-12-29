@@ -1,6 +1,8 @@
 //! Glyph Remote: shows the Glyph host of another Mac over its private Tailscale address.
 //! Contains no host code and never opens a workspace on this Mac.
 //! Pairing happens here, not in the page: the host only remembers clients that send no Origin.
+#[path = "../download.rs"]
+mod download;
 use serde_json::{json, Value};
 use std::{
     io::Write,
@@ -91,6 +93,7 @@ fn show_host(app: &AppHandle, access: Access) -> tauri::Result<()> {
     );
     let handle = app.clone();
     window(app, "main", WebviewUrl::External(url))
+        .on_download(download::allow)
         .inner_size(1280.0, 820.0)
         .min_inner_size(360.0, 480.0)
         .initialization_script(script)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "Glyph OS.app", ad hoc signed for this Mac only. Never installs or launches it.
+# Builds "Glyph OS.app", ad hoc signed for this Mac only. Replaces the configured bundle without launching it.
 # usage: desktop/build.sh
 #   GLYPH_INPUT  folder holding host/, contracts/, package.json and dist/web (default: repository root)
 #   GLYPH_OUT    output folder (default: $GLYPH_INPUT/dist)
@@ -9,6 +9,14 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 input=$(cd "${GLYPH_INPUT:-$here/..}" && pwd)
 out=${GLYPH_OUT:-$input/dist}
+if [ -L "$input/.local/mac-output" ]; then
+  out="$input/.local/mac-output"
+  [ -d "$out" ] || { echo "Reconnect the configured Mac output drive." >&2; exit 1; }
+  if [ -n "${GLYPH_OUT:-}" ] && ! [ "$GLYPH_OUT" -ef "$out" ]; then
+    echo "This checkout has a fixed Mac output directory. Unset GLYPH_OUT." >&2
+    exit 1
+  fi
+fi
 node=${GLYPH_NODE:-/opt/homebrew/bin/node}
 die() { echo "build: $*" >&2; exit 1; }
 
@@ -25,7 +33,7 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$here/target}
 (cd "$here" && cargo build --release --locked --bin glyph-os)
 
 mkdir -p "$out"
-out=$(cd "$out" && pwd)
+out=$(cd "$out" && pwd -P)
 stage=$(mktemp -d "$out/.glyph-build.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Glyph OS.app"
@@ -42,7 +50,7 @@ for dir in host contracts; do
   rsync -a --exclude='.*' --exclude=node_modules --exclude=data --exclude='*.test.ts' \
     --exclude='*.sqlite*' --exclude='*.log' "$input/$dir" "$resources/"
 done
-mcp='[name="@modelcontextprotocol/client"]'
+mcp='[name^="@modelcontextprotocol/"]'
 (cd "$input" && npm query "$mcp, $mcp *, [name^=\"@napi-rs/canvas\"]") | "$node" -e '
   for (const { location } of JSON.parse(require("fs").readFileSync(0))) console.log(location)' > "$stage/modules"
 [ -s "$stage/modules" ] || die "run npm ci first"
@@ -52,7 +60,7 @@ rsync -ar --files-from="$stage/modules" --exclude='*.map' --exclude='*.d.ts' --e
   trap 'rm -rf "$probe"' EXIT
   cp -R "$resources/package.json" "$resources/node_modules" "$probe/"
   cd "$probe"
-  "$node" --input-type=module -e '(await import("@napi-rs/canvas")).createCanvas(1,1); await import("@modelcontextprotocol/client"); await import("@modelcontextprotocol/client/stdio")'
+  "$node" --input-type=module -e '(await import("@napi-rs/canvas")).createCanvas(1,1); await import("@modelcontextprotocol/client"); await import("@modelcontextprotocol/client/stdio"); await import("@modelcontextprotocol/server"); await import("@modelcontextprotocol/node")'
 )
 rsync -a --exclude=.DS_Store --exclude='*.map' "$input/dist/web/" "$resources/web/"
 
@@ -69,6 +77,16 @@ GLYPH_NODE="$node" "$node" "$here/smoke.mjs" "$app"
 # Runs last: it also proves the host did not write into the signed bundle.
 codesign --verify --strict --deep "$app"
 
-rm -rf "$out/Glyph OS.app"
-mv "$app" "$out/"
+dest="$out/Glyph OS.app"
+if [ -e "$dest" ]; then
+  [ ! -L "$dest" ] && [ "$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")" = local.glyph.os ] || die "unexpected app at $dest"
+  if pgrep -x glyph-os >/dev/null; then die "Quit Glyph OS before replacing it."; fi
+  mv "$dest" "$stage/old"
+fi
+if ! mv "$app" "$dest"; then
+  if [ -d "$stage/old" ]; then
+    mv "$stage/old" "$dest" || { trap - EXIT; die "Recover previous bundle from $stage/old"; }
+  fi
+  die "Could not replace $dest"
+fi
 echo "build: $out/Glyph OS.app"

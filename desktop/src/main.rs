@@ -1,3 +1,4 @@
+mod download;
 mod host;
 
 use std::{
@@ -77,6 +78,14 @@ fn start(app: &AppHandle) -> Result<(), String> {
         None => app.path().app_data_dir().map_err(|e| e.to_string())?,
     };
 
+    // Let macOS finish asking for removable-drive access before the host startup deadline starts.
+    let database = data.join("glyph.sqlite");
+    if database.is_symlink() {
+        std::fs::File::open(&database).map_err(|error| {
+            format!("Cannot open the linked Glyph OS database. Reconnect the drive and allow Glyph OS to access removable volumes, then quit and reopen the app.\n\n{error}")
+        })?;
+    }
+
     let mut child = host::spawn(&data).map_err(|e| format!("Cannot start the host: {e}"))?;
     let stdout = child.stdout.take().expect("stdout is piped");
     *app.state::<Host>().0.lock().unwrap() = Some(child);
@@ -84,6 +93,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
 
     let origin = url.origin();
     let mut window = window(app, "main", WebviewUrl::External(url))
+        .on_download(download::allow)
         .inner_size(1280.0, 820.0)
         .min_inner_size(360.0, 480.0)
         .on_navigation(move |target| target.origin() == origin);

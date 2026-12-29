@@ -15,6 +15,7 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSRemovableVolumesUsageDescription</key><string>Glyph OS needs access to your external drive to open saved conversations and project files.</string>
   <key>NSMicrophoneUsageDescription</key><string>Glyph records only while you dictate. This Mac turns the recording into text.</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
