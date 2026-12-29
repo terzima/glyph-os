@@ -2,7 +2,7 @@
 
 A personal workspace where people can message their agents, turn selected conversations into projects and review the work together. The measure of progress is how much attention a finished result requires from its owner, at a quality they accept.
 
-**Local prototype in development.** New chats can use any agent or no agent. Choose a live model before sending. Older simulated replies stay labeled in history. Private phone access is opt-in. This repository is private. No distribution license has been selected.
+**Local prototype in development.** New chats can use any agent or no agent. Choose a live model before sending. Older simulated replies stay labeled in history. Private phone access is opt-in. This repository is public. No distribution license has been selected.
 
 - [Product contract](PRODUCT.md) defines the experience and what can wait.
 - [Architecture](docs/architecture.md) maps ownership, dependencies, recovery and workspace compatibility.
